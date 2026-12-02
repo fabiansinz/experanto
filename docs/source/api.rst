@@ -29,6 +29,7 @@ Interpolators
    experanto.interpolators.TimeIntervalInterpolator
    experanto.interpolators.EventInterpolator
    experanto.interpolators.SpikeInterpolator
+   experanto.interpolators.OdorInterpolator
    experanto.interpolators.ScreenTrial
    experanto.interpolators.ImageTrial
    experanto.interpolators.VideoTrial

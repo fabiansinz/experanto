@@ -64,6 +64,7 @@ class Interpolator:
     TimeIntervalInterpolator : For labeled time intervals (e.g., train/test splits).
     EventInterpolator : For point events (e.g., breathing events, valve openings).
     SpikeInterpolator : For spike trains, a special case of EventInterpolator.
+    OdorInterpolator : For odor presentations (single odors and mixtures).
     Experiment : High-level interface that manages multiple interpolators.
     """
 
@@ -152,9 +153,11 @@ class Interpolator:
             return SpikeInterpolator(root_folder, cache_data=cache_data, **kwargs)
         elif modality == "events":
             return EventInterpolator(root_folder, cache_data=cache_data, **kwargs)
+        elif modality == "odor":
+            return OdorInterpolator(root_folder, cache_data=cache_data, **kwargs)
         else:
             raise ValueError(
-                f"There is no interpolator for {modality}. Please use 'sequence', 'screen', 'time_interval', 'spikes' or 'events' as modality or provide a custom interpolator."
+                f"There is no interpolator for {modality}. Please use 'sequence', 'screen', 'time_interval', 'spikes', 'events' or 'odor' as modality or provide a custom interpolator."
             )
 
     def valid_times(self, times: np.ndarray) -> np.ndarray:
@@ -1582,3 +1585,312 @@ class SpikeInterpolator(EventInterpolator):
     @indices.setter
     def indices(self, value: np.ndarray) -> None:
         self.offsets = value
+
+
+def _maccs_table(odors: dict, root_folder: Path) -> np.ndarray:
+    """MACCS keys of every odor in the library, shape ``(n_odors, 167)``."""
+    try:
+        from rdkit import Chem, RDLogger  # pyright: ignore[reportMissingImports]
+        from rdkit.Chem import MACCSkeys  # pyright: ignore[reportMissingImports]
+    except ImportError as error:
+        raise ImportError(
+            "encoding='maccs' needs RDKit. Install it with "
+            "'pip install experanto[chem]' or 'pip install rdkit'."
+        ) from error
+    RDLogger.DisableLog("rdApp.*")
+    table = np.zeros((len(odors), 167), dtype=np.float32)
+    for i, (odor_id, entry) in enumerate(odors.items()):
+        smiles = entry.get("smiles")
+        mol = Chem.MolFromSmiles(smiles) if isinstance(smiles, str) else None
+        if mol is None:
+            raise ValueError(
+                f"{root_folder}: odor {odor_id!r} has no SMILES that RDKit can "
+                f"parse ({smiles!r}), which encoding='maccs' needs."
+            )
+        table[i] = np.array(list(MACCSkeys.GenMACCSKeys(mol)), dtype=np.float32)
+    return table
+
+
+class OdorInterpolator(Interpolator):
+    """Interpolator for odor presentations.
+
+    An odor folder holds a library of odors and the list of presentations,
+    each delivering one odor or a mixture between a start and an end time. A
+    query time returns the components of the presentation that is on, and
+    no components between presentations.
+
+    Folder format::
+
+        odor/
+          meta.yml             modality: odor, start_time, end_time,
+                               max_components (optional)
+          odors.json           {"<odor id>": {"smiles": ..., "name": ..., ...}, ...}
+          presentations.json   [{"start": ..., "end": ...,
+                                 "components": [{"odor": "<odor id>",
+                                                 "concentration": ...}, ...],
+                                 ...}, ...]
+
+    Odor ids are strings, for example PubChem CIDs. Library entries may
+    carry further fields (a solvent flag, for example), which the
+    interpolator keeps in ``odors`` but does not read. Presentations are
+    sorted by start time and do not overlap. Each presentation covers the
+    half-open interval ``[start, end)`` and may carry further fields (a
+    trial type, for example), which are kept in ``presentations``.
+    ``max_components`` in ``meta.yml`` is the number of component slots per
+    time point, by default the largest mixture in the folder. Padding to a
+    common number across sessions is left to the dataset. An
+    ``iti`` field, if present, is the inter-trial interval after that
+    presentation and is checked by ``health_check``. ``meta.yml`` may name
+    other files under the keys ``odors`` and ``presentations``.
+
+    Parameters
+    ----------
+    root_folder : str
+        Path to the odor modality directory.
+    cache_data : bool, default=False
+        Ignored. The JSON files are always read into memory.
+    encoding : {"index", "maccs"}, default="index"
+        How each component is encoded. ``"index"`` gives its odor's position
+        in ``odors.json`` (one feature, for an embedding lookup), and -1 in
+        empty slots. ``"maccs"`` gives the 167 MACCS keys of its SMILES,
+        which needs RDKit, and zeros in empty slots.
+    include_concentration : bool, default=False
+        If True, append the concentration of each component as one more
+        feature, 0 in empty slots.
+    include_mask : bool, default=False
+        If True, prepend one feature that is 1 for a component and 0 for an
+        empty slot.
+    **kwargs
+        Additional keyword arguments (ignored).
+
+    Attributes
+    ----------
+    odors : dict
+        The odor library, as read from ``odors.json``.
+    odor_ids : list of str
+        Odor ids in library order, so that ``"index"`` ``i`` is
+        ``odor_ids[i]``.
+    presentations : list of dict
+        The presentations, as read from ``presentations.json``.
+    n_components : int
+        Number of component slots per time point (``max_components``).
+    n_signals : int
+        Number of features per component slot.
+
+    Notes
+    -----
+    ``interpolate`` returns float32 of shape
+    ``(n_valid_times, n_components, n_signals)``. The features are, in
+    order, the mask (if ``include_mask``), the encoding, and the
+    concentration (if ``include_concentration``). Indices are stored as
+    float32, which is exact for libraries of fewer than 2**24 odors.
+    """
+
+    ENCODINGS = ("index", "maccs")
+
+    def __init__(
+        self,
+        root_folder: str,
+        cache_data: bool = False,
+        encoding: str = "index",
+        include_concentration: bool = False,
+        include_mask: bool = False,
+        **kwargs,
+    ) -> None:
+        super().__init__(root_folder)
+        if encoding not in self.ENCODINGS:
+            raise ValueError(
+                f"encoding must be one of {self.ENCODINGS}, got {encoding!r}"
+            )
+        self.encoding = encoding
+        self.include_concentration = include_concentration
+        self.include_mask = include_mask
+
+        meta = self.load_meta()
+        self.start_time = meta["start_time"]
+        self.end_time = meta["end_time"]
+        self.valid_interval = TimeInterval(self.start_time, self.end_time)
+
+        with open(self.root_folder / meta.get("odors", "odors.json")) as f:
+            self.odors = json.load(f)
+        with open(
+            self.root_folder / meta.get("presentations", "presentations.json")
+        ) as f:
+            self.presentations = json.load(f)
+        if not isinstance(self.odors, dict) or not all(
+            isinstance(v, dict) for v in self.odors.values()
+        ):
+            raise ValueError(
+                f"{self.root_folder}: odors.json must map odor ids to objects"
+            )
+        if not isinstance(self.presentations, list):
+            raise ValueError(f"{self.root_folder}: presentations.json must hold a list")
+        self.odor_ids = list(self.odors)
+        index_of = {odor_id: i for i, odor_id in enumerate(self.odor_ids)}
+
+        n = len(self.presentations)
+        self._starts = np.empty(n, dtype=np.float64)
+        self._ends = np.empty(n, dtype=np.float64)
+        components = []
+        for i, p in enumerate(self.presentations):
+            try:
+                self._starts[i] = p["start"]
+                self._ends[i] = p["end"]
+                comps = [
+                    (c["odor"], float(c["concentration"])) for c in p["components"]
+                ]
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(
+                    f"{self.root_folder}: presentation {i} needs a numeric start "
+                    f"and end and components with odor and concentration "
+                    f"({error!r})"
+                ) from error
+            for odor_id, _ in comps:
+                if odor_id not in index_of:
+                    raise ValueError(
+                        f"{self.root_folder}: presentation {i} names odor "
+                        f"{odor_id!r}, which odors.json does not list"
+                    )
+            components.append(comps)
+
+        if not (np.isfinite(self._starts).all() and np.isfinite(self._ends).all()):
+            raise ValueError(f"{self.root_folder}: presentation times must be finite")
+        if np.any(self._ends <= self._starts):
+            i = int(np.argmax(self._ends <= self._starts))
+            raise ValueError(
+                f"{self.root_folder}: presentation {i} does not end after it starts"
+            )
+        if np.any(self._starts[1:] < self._ends[:-1]):
+            i = int(np.argmax(self._starts[1:] < self._ends[:-1]))
+            raise ValueError(
+                f"{self.root_folder}: presentation {i + 1} starts before "
+                f"presentation {i} ends. Presentations must be sorted and must "
+                f"not overlap."
+            )
+
+        largest = max((len(c) for c in components), default=0)
+        max_components = meta.get("max_components", largest)
+        if largest > max_components:
+            raise ValueError(
+                f"{self.root_folder}: a presentation has {largest} components, "
+                f"more than max_components={max_components} in meta.yml"
+            )
+        self.n_components = int(max_components)
+
+        self._component_index = np.full((n, self.n_components), -1, dtype=np.int64)
+        self._concentration = np.zeros((n, self.n_components), dtype=np.float32)
+        for i, comps in enumerate(components):
+            for j, (odor_id, concentration) in enumerate(comps):
+                self._component_index[i, j] = index_of[odor_id]
+                self._concentration[i, j] = concentration
+
+        self._features = (
+            _maccs_table(self.odors, self.root_folder) if encoding == "maccs" else None
+        )
+        self.n_signals = (
+            int(include_mask)
+            + (1 if encoding == "index" else 167)
+            + int(include_concentration)
+        )
+
+    def presentation_index(self, times: np.ndarray) -> np.ndarray:
+        """Return the index of the presentation on at each time, -1 if none.
+
+        Times need not be sorted. A presentation is on in ``[start, end)``.
+        """
+        times = np.asarray(times, dtype=np.float64)
+        idx = np.searchsorted(self._starts, times, side="right") - 1
+        if len(self._ends) == 0:
+            return np.full(times.shape, -1, dtype=np.int64)
+        on = (idx >= 0) & (times < self._ends[np.clip(idx, 0, None)])
+        return np.where(on, idx, -1).astype(np.int64)
+
+    def interpolate(
+        self, times: np.ndarray, return_valid: bool = False
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
+        valid = self.valid_times(times)
+        p = self.presentation_index(times[valid])
+        on = (p >= 0)[:, None]
+        rows = np.clip(p, 0, None)
+        if len(self._starts):
+            index = np.where(on, self._component_index[rows], -1)
+            concentration = np.where(on, self._concentration[rows], 0.0)
+        else:
+            index = np.full((len(p), self.n_components), -1, dtype=np.int64)
+            concentration = np.zeros((len(p), self.n_components), dtype=np.float32)
+        present = index >= 0
+
+        parts = []
+        if self.include_mask:
+            parts.append(present[..., None])
+        if self._features is None:
+            parts.append(index[..., None])
+        else:
+            parts.append(self._features[np.clip(index, 0, None)] * present[..., None])
+        if self.include_concentration:
+            parts.append(concentration[..., None])
+        out = np.concatenate([np.asarray(a, dtype=np.float32) for a in parts], axis=-1)
+        return (out, valid) if return_valid else out
+
+    def health_check(self) -> list[str]:
+        """Check what loading does not: that presentations lie inside the
+        valid interval, that concentrations are positive, that the gap from
+        the end of each presentation with an ``iti`` field to the start of the
+        next is at least ``iti`` seconds, and, if RDKit is installed, that
+        every SMILES parses."""
+        problems = []
+        root = self.root_folder
+        outside = (self._starts < self.start_time) | (self._ends > self.end_time)
+        if outside.any():
+            problems.append(
+                f"{root}: {int(outside.sum())} presentations extend beyond "
+                f"start_time {self.start_time} or end_time {self.end_time}"
+            )
+        used = self._component_index >= 0
+        bad = used & ~(np.isfinite(self._concentration) & (self._concentration > 0))
+        if bad.any():
+            i = int(np.argmax(bad.any(axis=1)))
+            problems.append(
+                f"{root}: {int(bad.sum())} components have a concentration that "
+                f"is not positive, the first in presentation {i}"
+            )
+        short, unreadable = [], []
+        for i in range(len(self.presentations) - 1):
+            iti = self.presentations[i].get("iti")
+            if iti is None:
+                continue
+            try:
+                iti = float(iti)
+            except (TypeError, ValueError):
+                unreadable.append(i)
+                continue
+            gap = self._starts[i + 1] - self._ends[i]
+            if gap < iti:
+                short.append((i, gap, iti))
+        if unreadable:
+            problems.append(
+                f"{root}: {len(unreadable)} presentations have an iti that is not "
+                f"a number, the first is presentation {unreadable[0]}"
+            )
+        if short:
+            i, gap, iti = short[0]
+            problems.append(
+                f"{root}: {len(short)} gaps between presentations are shorter "
+                f"than their iti, the first after presentation {i} "
+                f"({gap:.3f} s < {iti} s)"
+            )
+        try:
+            from rdkit import Chem, RDLogger  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            return problems
+        RDLogger.DisableLog("rdApp.*")
+        for odor_id, entry in self.odors.items():
+            smiles = entry.get("smiles")
+            if smiles is None:
+                continue
+            if not isinstance(smiles, str) or Chem.MolFromSmiles(smiles) is None:
+                problems.append(
+                    f"{root}: odor {odor_id!r} has a SMILES that RDKit cannot "
+                    f"parse: {smiles!r}"
+                )
+        return problems

@@ -10,7 +10,14 @@ import yaml
 from .interpolators import Interpolator
 
 # Modalities that Interpolator.create can load
-BUILTIN_MODALITIES = ("sequence", "screen", "time_interval", "spikes", "events")
+BUILTIN_MODALITIES = (
+    "sequence",
+    "screen",
+    "time_interval",
+    "spikes",
+    "events",
+    "odor",
+)
 
 
 def health_check(folder: str | Path) -> list[str]:

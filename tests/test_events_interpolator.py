@@ -450,9 +450,9 @@ def test_health_check_on_a_session_folder(tmp_path):
         shutil.copytree(EVENTS_ROOT, tmp_path / "good_events")
     with create_events_data(meta_overrides={"n_signals": 7}):
         shutil.copytree(EVENTS_ROOT, tmp_path / "broken_events")
-    (tmp_path / "odor_trials").mkdir()
-    (tmp_path / "odor_trials" / "meta.yml").write_text(
-        yaml.safe_dump({"modality": "odor"})
+    (tmp_path / "breathing_raw").mkdir()
+    (tmp_path / "breathing_raw" / "meta.yml").write_text(
+        yaml.safe_dump({"modality": "breathing_raw"})
     )
     (tmp_path / "notes").mkdir()
 
