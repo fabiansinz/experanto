@@ -112,7 +112,10 @@ class ChunkDataset(Dataset):
         The start times of the items. A
         :class:`~experanto.sampling.SampleTimeSource` is called on the loaded
         experiment; an array is used as it is. The times are final: the
-        dataset filters nothing, and no ``screen`` device is needed. Devices
+        dataset filters nothing, and no ``screen`` device is needed. Each
+        modality's chunk covers ``[t + offset, t + offset + chunk_size /
+        sampling_rate)`` and must lie in that device's recorded range, or the
+        dataset raises; ``RecordingTime()`` with a window ensures this. Devices
         the source reads but ``modality_config`` does not list, such as a
         ``trials`` folder used as a filter, are loaded for sampling only and
         are not part of the items. Setting
@@ -397,19 +400,18 @@ class ChunkDataset(Dataset):
         for device_name in self.device_names:
             start, end = self._experiment.get_valid_range(device_name)
             offset = self.modality_config[device_name].get("offset", 0) or 0
-            duration = (self.chunk_sizes[device_name] - 1) / self.sampling_rates[
-                device_name
-            ]
+            # A chunk covers [t + offset, t + offset + chunk_size / rate), the
+            # same span a window of (offset, offset + chunk_size / rate) checks.
+            duration = self.chunk_sizes[device_name] / self.sampling_rates[device_name]
             first = times + offset
-            last = first + duration
-            outside = (first < start) | (last > end)
+            outside = (first < start) | (first + duration > end)
             if np.any(outside):
                 bad = times[outside]
                 raise ValueError(
                     f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
                     f"put the chunk of '{device_name}' outside its recorded range "
-                    f"[{start}, {end}], the first at {bad[0]}. The chunk runs from "
-                    f"t + {offset} to t + {offset + duration} s. To keep only "
+                    f"[{start}, {end}], the first at {bad[0]}. The chunk covers "
+                    f"[t + {offset}, t + {offset + duration}) s. To keep only "
                     "chunks inside the recording, filter the source with "
                     "RecordingTime() and a window that covers every chunk."
                 )

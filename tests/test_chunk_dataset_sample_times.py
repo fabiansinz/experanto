@@ -134,3 +134,11 @@ def test_recording_time_keeps_long_chunks_inside_the_session(root):
     source = Equidistant(rate=10).where(RecordingTime(), window=(0, 3.0))
     dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
     assert dataset[len(dataset) - 1]["breathing"].shape == (30, 2)
+
+
+def test_chunk_check_matches_a_window_of_the_same_length(root):
+    # 5 samples at 10 Hz cover [t, t + 0.5). The recording ends at 20 s.
+    cfg = _config()
+    ChunkDataset(root, modality_config=cfg, sample_times=np.array([19.5]))
+    with pytest.raises(ValueError, match="19.55"):
+        ChunkDataset(root, modality_config=cfg, sample_times=np.array([19.55]))
