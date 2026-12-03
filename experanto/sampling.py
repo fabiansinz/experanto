@@ -21,6 +21,7 @@ or with :func:`~experanto.intervals.merge_intervals`.
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -140,10 +141,16 @@ class Interval(Filter):
     *args, **kwargs
         Passed to the device's ``intervals`` method. Their meaning depends on
         the modality: a ``time_interval`` device takes a label, a screen takes
-        conditions on its trial metadata.
+        conditions on its trial metadata, as keywords or as one dict (for
+        field names such as ``missing`` or ``stim-type``).
     missing : {"error", "empty"}, default="error"
         What to do when the session has no such device or the device has no
-        such label. ``"empty"`` treats them as having no intervals.
+        such label. ``"empty"`` treats them as having no intervals. A missing
+        device is expected (a session without opto has no ``opto`` folder)
+        and passes silently. A device that exists but lacks the label gives a
+        warning, since a misspelled label looks the same: with
+        ``missing="empty"``, ``Interval("opto", "plse")`` selects nothing in
+        every session, and the warning is the only sign of the typo.
 
     Examples
     --------
@@ -174,8 +181,15 @@ class Interval(Filter):
             )
         try:
             rows = device.intervals(*self.args, **self.kwargs)
-        except MissingIntervals:
+        except MissingIntervals as e:
             if self.missing == "empty":
+                warnings.warn(
+                    f"Session {experiment.root_folder}: {e.args[0] if e.args else e} "
+                    f"{self!r} is treated as having no intervals; check the "
+                    "spelling if this is unexpected.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return _empty()
             raise
         return as_interval_array(rows)
@@ -468,6 +482,11 @@ class Events(SampleTimeSource):
         ``channel_names``.
     missing : {"error", "empty"}, default="error"
         What to do when the session has no such device or channel.
+        ``"empty"`` gives no events. A missing device passes silently. A
+        device that exists but lacks the channel gives a warning, since a
+        misspelled channel name looks the same: with ``missing="empty"``, a
+        typo yields no samples in every session, and the warning is the only
+        sign of it.
     """
 
     def __init__(self, device: str, channel: int | str, missing: str = "error"):
@@ -487,8 +506,15 @@ class Events(SampleTimeSource):
             )
         try:
             (times,) = device.events_between(-np.inf, np.inf, [self.channel])
-        except (KeyError, IndexError, ValueError):
+        except (KeyError, IndexError, ValueError) as e:
             if self.missing == "empty":
+                warnings.warn(
+                    f"Session {experiment.root_folder}: {e.args[0] if e.args else e} "
+                    f"{self!r} is treated as having no events; check the "
+                    "spelling if this is unexpected.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return np.empty(0, dtype=np.float64)
             raise
         return np.sort(times)

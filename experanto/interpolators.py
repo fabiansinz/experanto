@@ -705,7 +705,7 @@ class ScreenInterpolator(Interpolator, IntervalSource):
                 ]
         return (out, valid) if return_valid else out
 
-    def intervals(self, **conditions) -> np.ndarray:
+    def intervals(self, conditions: dict | None = None, **kwargs) -> np.ndarray:
         """Return the trials whose metadata match all conditions.
 
         A trial lasts from its first frame to the first frame of the next
@@ -716,10 +716,14 @@ class ScreenInterpolator(Interpolator, IntervalSource):
 
         Parameters
         ----------
-        **conditions
-            Field names and the values they must equal, for example
-            ``tier="train"`` or ``modality="image"``. Without conditions, every
-            trial is returned.
+        conditions : dict, optional
+            Field names and the values they must equal, for field names that
+            are not valid keywords, such as ``"stim-type"``, or that clash with
+            a filter's own arguments, such as ``"missing"``.
+        **kwargs
+            The same as keywords, for example ``tier="train"`` or
+            ``modality="image"``. A field may not appear in both. Without
+            conditions, every trial is returned.
 
         Returns
         -------
@@ -727,6 +731,13 @@ class ScreenInterpolator(Interpolator, IntervalSource):
             One row ``[start, end)`` per matching trial, sorted by start.
             Consecutive trials stay separate rows.
         """
+        conditions = dict(conditions or {})
+        both = set(conditions) & set(kwargs)
+        if both:
+            raise ValueError(
+                f"Fields {sorted(both)} are given both in the dict and as keywords."
+            )
+        conditions.update(kwargs)
         if not self.trials:
             return np.empty((0, 2), dtype=np.float64)
         first_frames = np.array([t.first_frame_idx for t in self.trials])

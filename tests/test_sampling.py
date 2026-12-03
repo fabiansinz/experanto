@@ -158,13 +158,31 @@ def test_missing_device_raises_or_is_empty(experiment_without_opto):
     )
 
 
-def test_missing_label_raises_or_is_empty(experiment):
+def test_missing_label_raises_or_warns(experiment):
     with pytest.raises(MissingIntervals, match="no label 'stim'"):
         Interval("opto", "stim").intervals(experiment)
-    assert Interval("opto", "stim", missing="empty").intervals(experiment).shape == (
-        0,
-        2,
-    )
+    # The device exists, so a missing label may be a typo: warn.
+    with pytest.warns(UserWarning, match="no label 'stim'"):
+        rows = Interval("opto", "stim", missing="empty").intervals(experiment)
+    assert rows.shape == (0, 2)
+
+
+def test_missing_device_is_silent(experiment_without_opto, recwarn):
+    Interval("opto", "pulse", missing="empty").intervals(experiment_without_opto)
+    assert not [w for w in recwarn if "opto" in str(w.message)]
+
+
+def test_screen_conditions_as_dict(experiment):
+    keywords = Interval("screen", modality="image", tier="train")
+    as_dict = Interval("screen", {"modality": "image", "tier": "train"})
+    mixed = Interval("screen", {"modality": "image"}, tier="train")
+    expected = keywords.intervals(experiment)
+    np.testing.assert_array_equal(as_dict.intervals(experiment), expected)
+    np.testing.assert_array_equal(mixed.intervals(experiment), expected)
+    # A field named like a filter argument goes in the dict.
+    assert Interval("screen", {"missing": "x"}).intervals(experiment).shape == (0, 2)
+    with pytest.raises(ValueError, match="both in the dict and as keywords"):
+        Interval("screen", {"tier": "train"}, tier="test").intervals(experiment)
 
 
 def test_events_source(experiment):
@@ -177,7 +195,10 @@ def test_events_source(experiment):
     )
     with pytest.raises(KeyError):
         Events("breathing_events", "exhale")(experiment)
-    assert len(Events("breathing_events", "exhale", missing="empty")(experiment)) == 0
+    with pytest.warns(UserWarning, match="exhale"):
+        assert (
+            len(Events("breathing_events", "exhale", missing="empty")(experiment)) == 0
+        )
     assert len(Events("licks", "lick", missing="empty")(experiment)) == 0
 
 
