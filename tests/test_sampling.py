@@ -18,6 +18,7 @@ from experanto.sampling import (
     Events,
     Interval,
     NanFree,
+    RecordingTime,
 )
 
 from .create_session import (
@@ -278,3 +279,17 @@ def test_devices_lists_every_device_read():
     )
     assert source.devices() == {"breathing_events", "trials", "opto", "breathing"}
     assert Equidistant(rate=1).where(Custom(lambda e: [])).devices() == set()
+
+
+def test_recording_time_keeps_chunks_inside_the_recording(experiment):
+    # Every device starts at 0 s; the screen ends first, at 19.5 s.
+    np.testing.assert_array_equal(RecordingTime().intervals(experiment), [[0.0, 19.5]])
+    assert RecordingTime().devices() == set()
+    times = Equidistant(rate=2).where(RecordingTime(), window=(0, 3.0))(experiment)
+    np.testing.assert_allclose(times, np.arange(0.5, 17.0, 0.5))
+    # A chunk from 1.5 s before to 3 s after each inhalation: the one at
+    # 1.0 s would start before the recording.
+    onsets = Events("breathing_events", "inh").where(
+        RecordingTime(), window=(-1.5, 3.0)
+    )
+    np.testing.assert_array_equal(onsets(experiment), [2.5, 3.0, 6.0, 9.5, 13.0, 15.0])

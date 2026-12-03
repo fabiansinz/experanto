@@ -45,6 +45,7 @@ __all__ = [
     "Interval",
     "NanFree",
     "Custom",
+    "RecordingTime",
     "SampleTimeSource",
     "Equidistant",
     "Events",
@@ -74,6 +75,12 @@ def _get_device(experiment: Experiment, device: str, missing: str):
 
 def _empty() -> np.ndarray:
     return np.empty((0, 2), dtype=np.float64)
+
+
+def _recorded_range(experiment: Experiment) -> tuple[float, float]:
+    """Latest start and earliest end over all loaded devices."""
+    ranges = [experiment.get_valid_range(name) for name in experiment.devices]
+    return max(r[0] for r in ranges), min(r[1] for r in ranges)
 
 
 # Filters
@@ -259,6 +266,28 @@ class Custom(Filter):
         return f"Custom({name}{device})"
 
 
+class RecordingTime(Filter):
+    """The time range in which every loaded device recorded.
+
+    One row, from the latest start time to the earliest end time over all
+    loaded devices, the range :class:`Equidistant` samples from. With a
+    window, it keeps only start times whose whole chunk lies in the
+    recording:
+
+    >>> Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))  # doctest: +ELLIPSIS
+    Equidistant(...).where(RecordingTime(), ...)
+    """
+
+    def intervals(self, experiment: Experiment) -> np.ndarray:
+        start, end = _recorded_range(experiment)
+        if start >= end:
+            return _empty()
+        return np.array([[start, end]], dtype=np.float64)
+
+    def __repr__(self) -> str:
+        return "RecordingTime()"
+
+
 class _And(Filter):
     def __init__(self, left: Filter, right: Filter) -> None:
         self.left, self.right = left, right
@@ -414,9 +443,8 @@ class Equidistant(SampleTimeSource):
         self.margin = margin
 
     def __call__(self, experiment: Experiment) -> np.ndarray:
-        ranges = [experiment.get_valid_range(name) for name in experiment.devices]
-        start = max(r[0] for r in ranges) + self.margin
-        end = min(r[1] for r in ranges) - self.margin
+        start, end = _recorded_range(experiment)
+        start, end = start + self.margin, end - self.margin
         if start >= end:
             raise ValueError(
                 f"Session {experiment.root_folder}: the devices share no time range "
