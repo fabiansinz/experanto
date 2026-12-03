@@ -107,7 +107,7 @@ def test_screen_selection_keys_conflict_with_sample_times(root):
     # Unset values are allowed.
     screen.update(valid_condition={}, include_blanks=False, sample_stride=1)
     source = Equidistant(rate=2).where(
-        Interval("screen", modality="image", tier="train"), window=(0, 0.5)
+        Interval("screen", {"modality": "image", "tier": "train"}), window=(0, 0.5)
     )
     dataset = ChunkDataset(
         root, modality_config=_config(screen=screen), sample_times=source
