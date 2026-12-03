@@ -72,7 +72,7 @@ Interpolators that can describe parts of a session as intervals inherit from {cl
 | Interpolator | `intervals(...)` returns |
 |---|---|
 | {class}`~experanto.interpolators.TimeIntervalInterpolator` | `intervals(label)`: the intervals of one label |
-| {class}`~experanto.interpolators.ScreenInterpolator` | `intervals(**conditions)`: the trials whose metadata match |
+| {class}`~experanto.interpolators.ScreenInterpolator` | `intervals(conditions=None, **kwargs)`: the trials whose metadata match, given as keywords or as a dict |
 
 `Interval` on any other device raises (`'responses' (SpikeInterpolator) provides no intervals`). A new modality becomes usable as a filter by inheriting from `IntervalSource` and implementing `intervals`.
 
@@ -102,7 +102,7 @@ Interval("trials", "engagement")             # a time_interval label
 Interval("screen", tier="train")             # screen trials
 ```
 
-`Interval` takes only device names, so it reads the intervals of whichever experiment it is evaluated on.
+`Interval` takes only device names, so it reads the intervals of whichever experiment it is evaluated on. Screen conditions can also be given as a dict, for field names that are not valid keywords or that clash with `Interval`'s own arguments: `Interval("screen", {"stim-type": "natural", "missing": False})`.
 
 Filters compose with Python's operators for sets and boolean masks:
 
@@ -123,6 +123,8 @@ Sessions differ in what they record. A session without optogenetic stimulation h
 
 - `missing="error"` (the default) raises, naming the session and the device or label. A typo in a device name should not silently select everything.
 - `missing="empty"` treats the device or label as having no intervals (or `Events` as having no events). `Interval("opto", "pulse", missing="empty")` is then empty in sessions without opto, so `~Interval(...)` is the whole session and no trial counts as stimulated.
+
+A missing device passes silently with `missing="empty"`. A device that exists but lacks the label or channel gives a warning, because a misspelled name looks the same: `Interval("opto", "plse", missing="empty")` selects nothing in every session, and the warning is the only sign of the typo.
 
 ## Sample time sources
 
