@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import torchvision
 from hydra.utils import instantiate
-from omegaconf import DictConfig, ListConfig
+from omegaconf import DictConfig, ListConfig, OmegaConf
 from torch.utils.data import Dataset
 from torchvision.transforms.v2 import Compose, Lambda, ToTensor
 
@@ -23,6 +23,7 @@ from .intervals import (
     find_intersection_between_two_interval_arrays,
     get_stats_for_valid_interval,
 )
+from .sampling import SampleTimeSource
 from .utils import add_behavior_as_channels
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,18 @@ class ChunkDataset(Dataset):
     interpolate_precision : int, default=5
         Number of decimal places for time precision. Prevents floating-point
         accumulation errors during interpolation.
+    sample_times : SampleTimeSource or numpy.ndarray, optional
+        The start times of the items. A
+        :class:`~experanto.sampling.SampleTimeSource` is called on the loaded
+        experiment; an array is used as it is. The times are final: the
+        dataset filters nothing, and no ``screen`` device is needed. Devices
+        the source reads but ``modality_config`` does not list, such as a
+        ``trials`` folder used as a filter, are loaded for sampling only and
+        are not part of the items. Setting
+        ``valid_condition``, ``include_blanks`` or ``sample_stride`` on the
+        screen, or ``filters`` on any modality, together with
+        ``sample_times`` raises, since they would have no effect. Without
+        ``sample_times``, the start times come from the screen as before.
 
 
     Attributes
@@ -223,6 +236,7 @@ class ChunkDataset(Dataset):
         seed: int | None = None,
         safe_interval_threshold: float = 0.5,
         interpolate_precision: int = 5,
+        sample_times: SampleTimeSource | np.ndarray | None = None,
     ) -> None:
         self.root_folder = Path(root_folder)
         self.data_key = self.get_data_key_from_root_folder(root_folder)
@@ -238,15 +252,38 @@ class ChunkDataset(Dataset):
 
         self.add_behavior_as_channels = add_behavior_as_channels
         self.replace_nans_with_means = replace_nans_with_means
-        self.sample_stride = self.modality_config.screen.sample_stride  # type: ignore[union-attr]
+        if sample_times is not None:
+            self._check_no_sampling_keys()
+            self.sample_stride = 1
+        else:
+            self.sample_stride = self.modality_config.screen.sample_stride  # type: ignore[union-attr]
+        # Devices that the sample time source reads but the modality config
+        # does not list are loaded for sampling only and are not part of items.
+        experiment_config = modality_config
+        sampling_only: set[str] = set()
+        if isinstance(sample_times, SampleTimeSource):
+            sampling_only = sample_times.devices() - set(modality_config.keys())
+            if sampling_only:
+                experiment_config = OmegaConf.merge(
+                    modality_config,
+                    {name: {"interpolation": {}} for name in sorted(sampling_only)},
+                )
         self._experiment = Experiment(
             root_folder,
-            modality_config,
+            experiment_config,  # type: ignore[arg-type]
             cache_data=cache_data,
         )
-        self.device_names = self._experiment.device_names
+        self.device_names = tuple(
+            name for name in self._experiment.device_names if name not in sampling_only
+        )
         self.out_keys = out_keys or (list(self.device_names) + ["timestamps"])
         self.normalize_timestamps = normalize_timestamps
+        # Timestamps count from the start of the responses, or of the
+        # experiment when there are none.
+        if "responses" in self._experiment.devices:
+            self._timestamp_origin = self._experiment.devices["responses"].start_time
+        else:
+            self._timestamp_origin = self._experiment.start_time
 
         # Determine the intersection of valid time ranges across all devices
         max_start_time = -np.inf
@@ -279,28 +316,99 @@ class ChunkDataset(Dataset):
                 f"Adjusted range: ({self.start_time:.4f}, {self.end_time:.4f})"
             )
 
-        self._read_trials()
-        self.initialize_statistics()
-        self._screen_sample_times = np.arange(
-            self.start_time, self.end_time, 1.0 / self.sampling_rates["screen"]
-        )
-        # iterate over the valid condition in modality_config["screen"]["valid_condition"] to get the indices of self._screen_sample_times that meet all criteria
-        self._full_valid_sample_times_filtered = self.get_full_valid_sample_times(
-            filter_for_valid_intervals=True
-        )
-        # self._full_valid_sample_times_unfiltered = self.get_full_valid_sample_times(filter_for_valid_intervals=False)
+        if sample_times is not None:
+            self.initialize_statistics()
+            self._full_valid_sample_times_filtered = self._resolve_sample_times(
+                sample_times
+            )
+            self._valid_screen_times = self._full_valid_sample_times_filtered
+        else:
+            self._read_trials()
+            self.initialize_statistics()
+            self._screen_sample_times = np.arange(
+                self.start_time, self.end_time, 1.0 / self.sampling_rates["screen"]
+            )
+            # iterate over the valid condition in modality_config["screen"]["valid_condition"] to get the indices of self._screen_sample_times that meet all criteria
+            self._full_valid_sample_times_filtered = self.get_full_valid_sample_times(
+                filter_for_valid_intervals=True
+            )
+            # self._full_valid_sample_times_unfiltered = self.get_full_valid_sample_times(filter_for_valid_intervals=False)
 
-        # the _valid_screen_times are the indices from which the starting points for the chunks will be taken
-        # sampling stride is used to reduce the number of starting points by the stride
-        # default of stride is 1, so all starting points are used
-        self._valid_screen_times = self._full_valid_sample_times_filtered[
-            :: self.sample_stride
-        ]
+            # the _valid_screen_times are the indices from which the starting points for the chunks will be taken
+            # sampling stride is used to reduce the number of starting points by the stride
+            # default of stride is 1, so all starting points are used
+            self._valid_screen_times = self._full_valid_sample_times_filtered[
+                :: self.sample_stride
+            ]
 
         self.transforms = self.initialize_transforms()
 
         self.seed = seed
         self._rng = np.random.RandomState(seed) if seed is not None else np.random
+
+    def _check_no_sampling_keys(self) -> None:
+        """Raise if the modality config selects samples while ``sample_times``
+        is given, since those keys would have no effect."""
+        conflicts = []
+        for device_name in self.modality_config:
+            cfg = self.modality_config[device_name]
+            if cfg.get("filters"):
+                conflicts.append(f"{device_name}.filters")
+        screen = self.modality_config.get("screen")
+        if screen is not None:
+            if screen.get("valid_condition"):
+                conflicts.append("screen.valid_condition")
+            if screen.get("include_blanks"):
+                conflicts.append("screen.include_blanks")
+            if screen.get("sample_stride", 1) != 1:
+                conflicts.append("screen.sample_stride")
+        if conflicts:
+            raise ValueError(
+                "sample_times gives the final sample times, so the modality config "
+                f"must not also select samples. Remove {', '.join(conflicts)}, or "
+                "express them as filters of the source (see experanto.sampling)."
+            )
+
+    def _resolve_sample_times(
+        self, sample_times: SampleTimeSource | np.ndarray
+    ) -> np.ndarray:
+        """Evaluate a source on the experiment, or take an array, and check
+        that every item's chunk lies inside every device's valid range."""
+        if isinstance(sample_times, SampleTimeSource):
+            times = sample_times(self._experiment)
+        else:
+            times = sample_times
+        times = np.asarray(times, dtype=np.float64)
+        if times.ndim != 1:
+            raise ValueError(
+                f"sample_times must be one-dimensional, got shape {times.shape}."
+            )
+        if not np.all(np.isfinite(times)):
+            raise ValueError("sample_times must be finite.")
+        if np.any(np.diff(times) < 0):
+            raise ValueError("sample_times must be sorted.")
+        if len(times) == 0:
+            logger.warning("%s: sample_times is empty.", self.root_folder)
+            return times
+
+        for device_name in self.device_names:
+            start, end = self._experiment.get_valid_range(device_name)
+            offset = self.modality_config[device_name].get("offset", 0) or 0
+            duration = (self.chunk_sizes[device_name] - 1) / self.sampling_rates[
+                device_name
+            ]
+            first = times + offset
+            last = first + duration
+            outside = (first < start) | (last > end)
+            if np.any(outside):
+                bad = times[outside]
+                raise ValueError(
+                    f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
+                    f"put the chunk of '{device_name}' outside its recorded range "
+                    f"[{start}, {end}], the first at {bad[0]}. The chunk runs from "
+                    f"t + {offset} to t + {offset + duration} s."
+                )
+        return times
 
     def _read_trials(self) -> None:
         screen = self._experiment.devices["screen"]
@@ -790,7 +898,7 @@ class ChunkDataset(Dataset):
             # all signals are interpolated for the same times, so no phase shifts adjustment is needed
             times = torch.from_numpy(times)
             if self.normalize_timestamps:
-                times = times - self._experiment.devices["responses"].start_time
+                times = times - self._timestamp_origin
                 times = times.to(torch.float32).contiguous()
             timestamps[device_name] = times
 
