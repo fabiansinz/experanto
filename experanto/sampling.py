@@ -54,6 +54,7 @@ __all__ = [
     "SampleTimeSource",
     "Equidistant",
     "Events",
+    "from_config",
 ]
 
 _MISSING_OPTIONS = ("error", "empty")
@@ -751,3 +752,208 @@ class _Filtered(SampleTimeSource):
             f"{self.source!r}.where({self.filter!r}, window={self.window!r}, "
             f"merge={self.merge!r})"
         )
+
+
+# Dataset configs
+
+
+_CONFIG_KEYS = {"source", "filters", "where", "window", "merge", "sessions"}
+
+
+def _instantiate(node: Any, path: str) -> Any:
+    """Build objects from ``_target_`` entries, recursively, without Hydra.
+
+    A mapping with ``_target_`` is replaced by the result of calling the named
+    callable with the mapping's other entries as keyword arguments, and with
+    ``_args_`` as positional arguments. Other mappings and lists are walked.
+    """
+    import importlib
+
+    if isinstance(node, dict):
+        if "_target_" in node:
+            target = node["_target_"]
+            if not isinstance(target, str) or "." not in target:
+                raise ValueError(
+                    f"{path}._target_ must be a dotted path, got {target!r}."
+                )
+            module_name, name = target.rsplit(".", 1)
+            try:
+                func = getattr(importlib.import_module(module_name), name)
+            except (ImportError, AttributeError) as e:
+                raise ValueError(f"{path}: cannot import {target}: {e}") from e
+            args = [
+                _instantiate(a, f"{path}._args_[{i}]")
+                for i, a in enumerate(node.get("_args_", []))
+            ]
+            kwargs = {
+                k: _instantiate(v, f"{path}.{k}")
+                for k, v in node.items()
+                if k not in ("_target_", "_args_")
+            }
+            return func(*args, **kwargs)
+        return {k: _instantiate(v, f"{path}.{k}") for k, v in node.items()}
+    if isinstance(node, list):
+        return [_instantiate(v, f"{path}[{i}]") for i, v in enumerate(node)]
+    return node
+
+
+def _evaluate_where(expression: str, filters: dict[str, Filter]) -> Filter:
+    """Combine named filters with a restricted Python expression.
+
+    Allowed are names of filters, ``&``, ``|``, ``~``, ``.overlapping(...)``
+    and parentheses.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as e:
+        raise ValueError(f"where: cannot parse {expression!r}: {e.msg}") from e
+
+    def build(node: ast.AST) -> Filter:
+        if isinstance(node, ast.Name):
+            if node.id not in filters:
+                raise ValueError(
+                    f"where: unknown filter {node.id!r}. Filters: {list(filters)}"
+                )
+            return filters[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitAnd):
+            return build(node.left) & build(node.right)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return build(node.left) | build(node.right)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
+            return ~build(node.operand)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "overlapping"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return build(node.func.value).overlapping(build(node.args[0]))
+        raise ValueError(
+            f"where: {ast.unparse(node)!r} is not allowed. Use filter names, &, |, "
+            "~, .overlapping(...) and parentheses."
+        )
+
+    return build(tree.body)
+
+
+def _to_container(config: Any) -> Any:
+    try:
+        from omegaconf import DictConfig, ListConfig, OmegaConf
+    except ImportError:  # pragma: no cover
+        return config
+    if isinstance(config, (DictConfig, ListConfig)):
+        return OmegaConf.to_container(config, resolve=True)
+    return config
+
+
+def from_config(config: Any, session: str | None = None) -> SampleTimeSource:
+    """Build a sample time source from a config.
+
+    Parameters
+    ----------
+    config : dict or DictConfig
+        A mapping with these keys:
+
+        ``source``
+            A ``_target_`` entry that builds a :class:`SampleTimeSource`.
+        ``filters`` (optional)
+            Named ``_target_`` entries that build :class:`Filter` objects.
+        ``where`` (optional)
+            An expression that combines the named filters with ``&``, ``|``,
+            ``~``, ``.overlapping(...)`` and parentheses. Without it, all
+            filters are intersected.
+        ``window``, ``merge`` (optional)
+            Passed to :meth:`SampleTimeSource.where`.
+        ``sessions`` (optional)
+            Overrides by session name. Each value holds any of the keys above
+            and replaces them for that session; named filters are replaced one
+            by one.
+
+        ``_target_`` entries are resolved by experanto itself: the named
+        callable is imported and called with the entry's other keys as
+        keyword arguments (and ``_args_`` as positional arguments).
+    session : str, optional
+        Name of the session, to apply its overrides.
+
+    Returns
+    -------
+    SampleTimeSource
+
+    Examples
+    --------
+    >>> source = from_config({
+    ...     "source": {"_target_": "experanto.sampling.Events",
+    ...                "device": "breathing_events", "channel": "first_prex"},
+    ...     "filters": {
+    ...         "engagement": {"_target_": "experanto.sampling.Interval",
+    ...                        "device": "trials", "label": "engagement"},
+    ...         "trials": {"_target_": "experanto.sampling.Interval",
+    ...                    "device": "trials", "label": "all"},
+    ...         "opto": {"_target_": "experanto.sampling.Interval",
+    ...                  "device": "opto", "label": "pulse", "missing": "empty"},
+    ...     },
+    ...     "where": "engagement & ~trials.overlapping(opto)",
+    ... })
+    """
+    config = _to_container(config)
+    if not isinstance(config, dict):
+        raise TypeError(f"A sampling config is a mapping, got {type(config).__name__}.")
+    unknown = set(config) - _CONFIG_KEYS
+    if unknown:
+        raise ValueError(
+            f"Unknown sampling config keys {sorted(unknown)}. "
+            f"Allowed: {sorted(_CONFIG_KEYS)}."
+        )
+    config = dict(config)
+    sessions = config.pop("sessions", None) or {}
+    if session is not None and session in sessions:
+        override = sessions[session] or {}
+        unknown = set(override) - (_CONFIG_KEYS - {"sessions"})
+        if unknown:
+            raise ValueError(f"sessions.{session}: unknown keys {sorted(unknown)}.")
+        for key, value in override.items():
+            if key == "filters":
+                config["filters"] = {**(config.get("filters") or {}), **(value or {})}
+            else:
+                config[key] = value
+
+    if "source" not in config:
+        raise ValueError("A sampling config needs a 'source'.")
+    source = _instantiate(config["source"], "source")
+    if not isinstance(source, SampleTimeSource):
+        raise TypeError(
+            f"source must build a SampleTimeSource, got {type(source).__name__}."
+        )
+
+    filters = {}
+    for name, entry in (config.get("filters") or {}).items():
+        f = _instantiate(entry, f"filters.{name}")
+        if not isinstance(f, Filter):
+            raise TypeError(
+                f"filters.{name} must build a Filter, got {type(f).__name__}."
+            )
+        filters[name] = f
+
+    where = config.get("where")
+    if where is not None:
+        combined = _evaluate_where(where, filters)
+    elif filters:
+        combined = None
+        for f in filters.values():
+            combined = f if combined is None else combined & f
+    else:
+        combined = None
+
+    window = config.get("window")
+    if window is not None:
+        window = tuple(window)
+        if len(window) != 2:
+            raise ValueError(f"window must be [before, after], got {list(window)}.")
+    if combined is None:
+        if window is not None:
+            raise ValueError("window needs filters to apply to.")
+        return source
+    return source.where(combined, window=window, merge=config.get("merge", True))

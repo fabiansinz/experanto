@@ -24,7 +24,7 @@ from .intervals import (
     find_intersection_between_two_interval_arrays,
     get_stats_for_valid_interval,
 )
-from .sampling import SampleTimeSource
+from .sampling import SampleTimeSource, from_config
 from .utils import add_behavior_as_channels
 
 logger = logging.getLogger(__name__)
@@ -109,10 +109,13 @@ class ChunkDataset(Dataset):
     interpolate_precision : int, default=5
         Number of decimal places for time precision. Prevents floating-point
         accumulation errors during interpolation.
-    sample_times : SampleTimeSource or numpy.ndarray, optional
+    sample_times : SampleTimeSource, numpy.ndarray, dict or DictConfig, optional
         The start times of the items. A
         :class:`~experanto.sampling.SampleTimeSource` is called on the loaded
-        experiment; an array is used as it is. The times are final: the
+        experiment; an array is used as it is. A mapping is a sampling config,
+        built with :func:`~experanto.sampling.from_config`; its ``sessions``
+        overrides are looked up by the session's folder name, then by its
+        ``data_key``. The times are final: the
         dataset filters nothing, and no ``screen`` device is needed. Each
         modality's chunk covers ``[t + offset, t + offset + chunk_size /
         sampling_rate)`` and must lie in that device's recorded range, or the
@@ -245,7 +248,7 @@ class ChunkDataset(Dataset):
         seed: int | None = None,
         safe_interval_threshold: float = 0.5,
         interpolate_precision: int = 5,
-        sample_times: SampleTimeSource | np.ndarray | None = None,
+        sample_times: SampleTimeSource | np.ndarray | dict | DictConfig | None = None,
     ) -> None:
         self.root_folder = Path(root_folder)
         self.data_key = self.get_data_key_from_root_folder(root_folder)
@@ -266,6 +269,15 @@ class ChunkDataset(Dataset):
             self.sample_stride = 1
         else:
             self.sample_stride = self.modality_config.screen.sample_stride  # type: ignore[union-attr]
+        if isinstance(sample_times, (dict, DictConfig)):
+            sessions = sample_times.get("sessions") or {}
+            session = (
+                self.root_folder.name
+                if self.root_folder.name in sessions
+                else self.data_key
+            )
+            sample_times = from_config(sample_times, session=session)
+
         # Devices that the sample time source reads but the modality config
         # does not list are loaded for sampling only and are not part of items.
         experiment_config = modality_config

@@ -91,6 +91,12 @@ say which time intervals are valid. See :mod:`experanto.sampling`.
    experanto.sampling.RecordingTime
    experanto.sampling.check_disjoint
 
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   experanto.sampling.from_config
+
 Dataloaders
 -----------
 
