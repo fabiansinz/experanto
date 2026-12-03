@@ -132,11 +132,20 @@ def test_interval_on_screen_matches_trial_metadata(experiment):
     assert len(train) == 24
     np.testing.assert_array_equal(train[:2], [[0.0, 0.5], [0.5, 1.0]])
     np.testing.assert_array_equal(train[12], [9.0, 9.5])
-    # Missing metadata compares as "blank", as valid_condition does.
-    blanks = Interval("screen", tier="blank").intervals(experiment)
+    blanks = Interval("screen", modality="blank").intervals(experiment)
     np.testing.assert_array_equal(
         blanks, [[8.0, 8.5], [8.5, 9.0], [15.0, 15.5], [15.5, 16.0]]
     )
+    # Blank trials have no tier, so they match no condition on it.
+    assert Interval("screen", tier="blank").intervals(experiment).shape == (0, 2)
+
+
+def test_screen_field_that_no_trial_has_raises_or_warns(experiment):
+    with pytest.raises(MissingIntervals, match="field 'tierr'"):
+        Interval("screen", tierr="train").intervals(experiment)
+    with pytest.warns(UserWarning, match="field 'tierr'"):
+        rows = Interval("screen", tierr="train", missing="empty").intervals(experiment)
+    assert rows.shape == (0, 2)
 
 
 def test_interval_rejects_devices_without_intervals(experiment):
@@ -181,7 +190,8 @@ def test_screen_conditions_as_dict(experiment):
     np.testing.assert_array_equal(as_dict.intervals(experiment), expected)
     np.testing.assert_array_equal(mixed.intervals(experiment), expected)
     # A field named like a filter argument goes in the dict.
-    assert Interval("screen", {"missing": "x"}).intervals(experiment).shape == (0, 2)
+    with pytest.raises(MissingIntervals, match="field 'missing'"):
+        Interval("screen", {"missing": "x"}).intervals(experiment)
     with pytest.raises(ValueError, match="both in the dict and as keywords"):
         Interval("screen", {"tier": "train"}, tier="test").intervals(experiment)
 

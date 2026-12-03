@@ -710,10 +710,10 @@ class ScreenInterpolator(Interpolator, IntervalSource):
         """Return the trials whose metadata match all conditions.
 
         A trial lasts from its first frame to the first frame of the next
-        trial; the last trial ends at the screen's ``end_time``. A metadata
-        field that a trial lacks compares as ``"blank"``, as
-        ``valid_condition`` in :class:`~experanto.datasets.ChunkDataset` does,
-        so ``tier="blank"`` selects blank trials.
+        trial; the last trial ends at the screen's ``end_time``. A trial that
+        lacks a field does not match a condition on it. Blank trials, for
+        example, usually have no ``tier``; select them with
+        ``modality="blank"``, which every trial has.
 
         Parameters
         ----------
@@ -732,6 +732,11 @@ class ScreenInterpolator(Interpolator, IntervalSource):
         numpy.ndarray
             One row ``[start, end)`` per matching trial, sorted by start.
             Consecutive trials stay separate rows.
+
+        Raises
+        ------
+        MissingIntervals
+            If no trial has one of the fields, which is usually a typo.
         """
         conditions = merge_fields(conditions, kwargs)
         if not self.trials:
@@ -741,12 +746,12 @@ class ScreenInterpolator(Interpolator, IntervalSource):
         ends = np.append(starts[1:], self.end_time).astype(np.float64)
         keep = np.ones(len(self.trials), dtype=bool)
         for field, value in conditions.items():
-            for i, trial in enumerate(self.trials):
-                if keep[i]:
-                    trial_value = trial.get_meta(field)
-                    if trial_value is None:
-                        trial_value = "blank"
-                    keep[i] = trial_value == value
+            values = [trial.get_meta(field) for trial in self.trials]
+            if all(v is None for v in values):
+                raise MissingIntervals(
+                    f"{self.root_folder} has no trial with the field '{field}'."
+                )
+            keep &= np.array([v is not None and v == value for v in values])
         rows = np.column_stack([starts[keep], ends[keep]])
         return rows[np.argsort(rows[:, 0], kind="stable")]
 
