@@ -161,15 +161,13 @@ def test_health_check_reports_problems(tmp_path):
     presentations = json.loads(json.dumps(PRESENTATIONS))
     presentations[0]["iti"] = 30.0  # gap to the next presentation is 28 s
     presentations[2]["components"][0]["concentration"] = 0.0
-    presentations[2]["end"] = 120.0
     folder = write_odor_folder(tmp_path / "odor", presentations=presentations)
     problems = health_check(folder)
-    assert len(problems) == 3
+    assert len(problems) == 2
     assert any(
         "shorter than their iti" in p and "28.000 s < 30.0 s" in p for p in problems
     )
     assert any("not positive" in p for p in problems)
-    assert any("extend beyond" in p for p in problems)
 
 
 def test_maccs_encoding(odor_folder):
@@ -221,3 +219,108 @@ def test_health_check_reports_old_odor_trials_folders(tmp_path):
     (old / "meta.yml").write_text(yaml.safe_dump({"modality": "odor"}))
     (problem,) = health_check(tmp_path)
     assert "odor_trials" in problem and "cannot be loaded" in problem
+
+
+def test_intervals_match_fields_and_predicate(odor_folder):
+    interp = OdorInterpolator(str(odor_folder))
+    np.testing.assert_array_equal(
+        interp.intervals(), [[10.0, 12.0], [40.0, 42.0], [70.0, 72.0]]
+    )
+    np.testing.assert_array_equal(
+        interp.intervals(trial_type="engagement"), [[40.0, 42.0], [70.0, 72.0]]
+    )
+    has_264 = lambda p: any(c["odor"] == "264" for c in p["components"])  # noqa: E731
+    np.testing.assert_array_equal(interp.intervals(match=has_264), [[40.0, 42.0]])
+    np.testing.assert_array_equal(
+        interp.intervals(match=lambda p: not has_264(p), trial_type="engagement"),
+        [[70.0, 72.0]],
+    )
+    empty = interp.intervals(trial_type="passive")
+    assert empty.shape == (0, 2) and empty.dtype == np.float64
+
+
+def test_intervals_keep_touching_presentations_separate(tmp_path):
+    presentations = [
+        {"start": 1.0, "end": 2.0, "components": [{"odor": "264", "concentration": 1}]},
+        {"start": 2.0, "end": 3.0, "components": [{"odor": "264", "concentration": 1}]},
+    ]
+    folder = write_odor_folder(tmp_path / "odor", presentations=presentations)
+    np.testing.assert_array_equal(
+        OdorInterpolator(str(folder)).intervals(), [[1.0, 2.0], [2.0, 3.0]]
+    )
+
+
+def test_intervals_field_absent_from_all_presentations_is_missing(tmp_path):
+    from experanto.intervals import MissingIntervals
+
+    interp = OdorInterpolator(str(write_odor_folder(tmp_path / "odor")))
+    with pytest.raises(MissingIntervals, match="trial_typ"):
+        interp.intervals(trial_typ="engagement")
+
+
+def test_intervals_of_a_session_without_presentations_are_empty(tmp_path):
+    folder = write_odor_folder(tmp_path / "empty", presentations=[])
+    interp = OdorInterpolator(str(folder))
+    assert interp.intervals().shape == (0, 2)
+    rows = interp.intervals(trial_type="engagement", match=lambda p: True)
+    assert rows.shape == (0, 2) and rows.dtype == np.float64
+
+
+def test_intervals_reject_a_non_dict_fields_or_non_callable_match(odor_folder):
+    interp = OdorInterpolator(str(odor_folder))
+    with pytest.raises(TypeError, match="Fields must be a mapping"):
+        interp.intervals("engagement")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="function of one presentation"):
+        interp.intervals(match="engagement")
+
+
+def test_intervals_take_fields_as_dict_and_keywords(tmp_path):
+    presentations = json.loads(json.dumps(PRESENTATIONS))
+    for p, flag in zip(presentations, [True, True, False], strict=True):
+        p["match"] = flag
+        p["missing"] = 0
+    interp = OdorInterpolator(
+        str(write_odor_folder(tmp_path / "odor", presentations=presentations))
+    )
+    np.testing.assert_array_equal(
+        interp.intervals({"match": True, "missing": 0}, trial_type="engagement"),
+        [[40.0, 42.0]],
+    )
+    from types import MappingProxyType
+
+    np.testing.assert_array_equal(
+        interp.intervals(MappingProxyType({"match": False})), [[70.0, 72.0]]
+    )
+    with pytest.raises(ValueError, match="both in the dict and as keywords"):
+        interp.intervals({"trial_type": "blank"}, trial_type="blank")
+
+
+def test_interval_filter_on_odor_device(odor_folder):
+    from types import SimpleNamespace
+
+    from experanto.sampling import Interval
+
+    experiment = SimpleNamespace(
+        devices={"odor": OdorInterpolator(str(odor_folder))},
+        modalities=["odor"],
+        root_folder=odor_folder.parent,
+    )
+    rows = Interval("odor", trial_type="engagement").intervals(experiment)
+    np.testing.assert_array_equal(rows, [[40.0, 42.0], [70.0, 72.0]])
+    with pytest.warns(UserWarning, match="no presentation has the field 'pin'"):
+        missing = Interval("odor", pin=3, missing="empty").intervals(experiment)
+    assert missing.shape == (0, 2)
+
+
+@pytest.mark.parametrize("start, end", [(-1.0, 2.0), (99.0, 101.0)])
+def test_presentation_outside_the_recording_raises(tmp_path, start, end):
+    presentations = [
+        {
+            "start": start,
+            "end": end,
+            "components": [{"odor": "264", "concentration": 1}],
+        }
+    ]
+    folder = write_odor_folder(tmp_path / "odor", presentations=presentations)
+    with pytest.raises(ValueError, match="outside the recording"):
+        OdorInterpolator(str(folder))

@@ -1611,7 +1611,7 @@ def _maccs_table(odors: dict, root_folder: Path) -> np.ndarray:
     return table
 
 
-class OdorInterpolator(Interpolator):
+class OdorInterpolator(Interpolator, IntervalSource):
     """Interpolator for odor presentations.
 
     An odor folder holds a library of odors and the list of presentations,
@@ -1633,9 +1633,10 @@ class OdorInterpolator(Interpolator):
     Odor ids are strings, for example PubChem CIDs. Library entries may
     carry further fields (a solvent flag, for example), which the
     interpolator keeps in ``odors`` but does not read. Presentations are
-    sorted by start time and do not overlap. Each presentation covers the
-    half-open interval ``[start, end)`` and may carry further fields (a
-    trial type, for example), which are kept in ``presentations``.
+    sorted by start time, do not overlap and lie within ``start_time`` and
+    ``end_time``. Each presentation covers the half-open interval
+    ``[start, end)`` and may carry further fields (a trial type, for
+    example), which are kept in ``presentations``.
     ``max_components`` in ``meta.yml`` is the number of component slots per
     time point, by default the largest mixture in the folder. Padding to a
     common number across sessions is left to the dataset. An
@@ -1753,12 +1754,21 @@ class OdorInterpolator(Interpolator):
                     )
             components.append(comps)
 
+        self._fields = set().union(*self.presentations)
         if not (np.isfinite(self._starts).all() and np.isfinite(self._ends).all()):
             raise ValueError(f"{self.root_folder}: presentation times must be finite")
         if np.any(self._ends <= self._starts):
             i = int(np.argmax(self._ends <= self._starts))
             raise ValueError(
                 f"{self.root_folder}: presentation {i} does not end after it starts"
+            )
+        outside = (self._starts < self.start_time) | (self._ends > self.end_time)
+        if np.any(outside):
+            i = int(np.argmax(outside))
+            raise ValueError(
+                f"{self.root_folder}: presentation {i} "
+                f"[{self._starts[i]}, {self._ends[i]}) lies outside the "
+                f"recording [{self.start_time}, {self.end_time}] in meta.yml"
             )
         if np.any(self._starts[1:] < self._ends[:-1]):
             i = int(np.argmax(self._starts[1:] < self._ends[:-1]))
@@ -1805,6 +1815,73 @@ class OdorInterpolator(Interpolator):
         on = (idx >= 0) & (times < self._ends[np.clip(idx, 0, None)])
         return np.where(on, idx, -1).astype(np.int64)
 
+    def intervals(
+        self, fields: Mapping | None = None, *, match=None, **kwargs
+    ) -> np.ndarray:
+        """Return the presentations whose fields match.
+
+        Parameters
+        ----------
+        fields : mapping, optional
+            Presentation fields and the values they must equal, for field
+            names that are not valid keywords, or that clash with an argument
+            of this method or of a filter, such as ``"match"`` or
+            ``"missing"``.
+        match : callable, optional
+            A function of one presentation (the dict from
+            ``presentations.json``) that returns True to keep it, for example
+            ``lambda p: any(c["odor"] in test_ids for c in p["components"])``.
+            Keyword only. A lambda cannot be pickled, so a filter used by
+            DataLoader workers started with spawn needs a function defined
+            at module level instead.
+        **kwargs
+            The same as ``fields``, as keywords, for example
+            ``trial_type="engagement"``. A field may not appear in both. A
+            presentation without a field does not match it. Without fields
+            and ``match``, every presentation is returned.
+
+        Returns
+        -------
+        numpy.ndarray
+            One row ``[start, end)`` per matching presentation, sorted by
+            start. Rows are never merged, so touching presentations stay
+            separate. No match, and a session without presentations, give an
+            array of shape ``(0, 2)``.
+
+        Raises
+        ------
+        MissingIntervals
+            If the session has presentations but none has one of the fields.
+        ValueError
+            If a field is given both in ``fields`` and as a keyword.
+        TypeError
+            If ``fields`` is not a mapping, or ``match`` is given and is not
+            callable.
+        """
+        if match is not None and not callable(match):
+            raise TypeError(
+                f"match must be a function of one presentation, got "
+                f"{type(match).__name__}. Select fields by keyword, for "
+                f"example intervals(trial_type='engagement')."
+            )
+        fields = merge_fields(fields, kwargs)
+        if self.presentations:
+            for field in fields:
+                if field not in self._fields:
+                    raise MissingIntervals(
+                        f"{self.root_folder}: no presentation has the field "
+                        f"'{field}'. Fields: {sorted(self._fields)}"
+                    )
+        keep = np.array(
+            [
+                all(field in p and p[field] == value for field, value in fields.items())
+                and (match is None or bool(match(p)))
+                for p in self.presentations
+            ],
+            dtype=bool,
+        )
+        return np.column_stack([self._starts[keep], self._ends[keep]])
+
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False
     ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
@@ -1833,19 +1910,12 @@ class OdorInterpolator(Interpolator):
         return (out, valid) if return_valid else out
 
     def health_check(self) -> list[str]:
-        """Check what loading does not: that presentations lie inside the
-        valid interval, that concentrations are positive, that the gap from
-        the end of each presentation with an ``iti`` field to the start of the
-        next is at least ``iti`` seconds, and, if RDKit is installed, that
-        every SMILES parses."""
+        """Check what loading does not: that concentrations are positive,
+        that the gap from the end of each presentation with an ``iti`` field
+        to the start of the next is at least ``iti`` seconds, and, if RDKit is
+        installed, that every SMILES parses."""
         problems = []
         root = self.root_folder
-        outside = (self._starts < self.start_time) | (self._ends > self.end_time)
-        if outside.any():
-            problems.append(
-                f"{root}: {int(outside.sum())} presentations extend beyond "
-                f"start_time {self.start_time} or end_time {self.end_time}"
-            )
         used = self._component_index >= 0
         bad = used & ~(np.isfinite(self._concentration) & (self._concentration > 0))
         if bad.any():
