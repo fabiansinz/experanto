@@ -16,7 +16,7 @@ import yaml
 from numba import njit, prange
 from scipy.ndimage import gaussian_filter1d
 
-from .intervals import TimeInterval
+from .intervals import IntervalSource, MissingIntervals, TimeInterval
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
@@ -509,7 +509,7 @@ class PhaseShiftedSequenceInterpolator(SequenceInterpolator):
             )
 
 
-class ScreenInterpolator(Interpolator):
+class ScreenInterpolator(Interpolator, IntervalSource):
     """Interpolator for visual stimuli (images and videos).
 
     Handles frame-based visual data organized as trials. Each trial can be
@@ -705,6 +705,44 @@ class ScreenInterpolator(Interpolator):
                 ]
         return (out, valid) if return_valid else out
 
+    def intervals(self, **conditions) -> np.ndarray:
+        """Return the trials whose metadata match all conditions.
+
+        A trial lasts from its first frame to the first frame of the next
+        trial; the last trial ends at the screen's ``end_time``. A metadata
+        field that a trial lacks compares as ``"blank"``, as
+        ``valid_condition`` in :class:`~experanto.datasets.ChunkDataset` does,
+        so ``tier="blank"`` selects blank trials.
+
+        Parameters
+        ----------
+        **conditions
+            Field names and the values they must equal, for example
+            ``tier="train"`` or ``modality="image"``. Without conditions, every
+            trial is returned.
+
+        Returns
+        -------
+        numpy.ndarray
+            One row ``[start, end)`` per matching trial, sorted by start.
+            Consecutive trials stay separate rows.
+        """
+        if not self.trials:
+            return np.empty((0, 2), dtype=np.float64)
+        first_frames = np.array([t.first_frame_idx for t in self.trials])
+        starts = self.timestamps[first_frames].astype(np.float64)
+        ends = np.append(starts[1:], self.end_time).astype(np.float64)
+        keep = np.ones(len(self.trials), dtype=bool)
+        for field, value in conditions.items():
+            for i, trial in enumerate(self.trials):
+                if keep[i]:
+                    trial_value = trial.get_meta(field)
+                    if trial_value is None:
+                        trial_value = "blank"
+                    keep[i] = trial_value == value
+        rows = np.column_stack([starts[keep], ends[keep]])
+        return rows[np.argsort(rows[:, 0], kind="stable")]
+
     def rescale_frame(self, frame: np.ndarray) -> np.ndarray:
         """Rescale frame to the configured image size.
 
@@ -737,7 +775,7 @@ class ScreenInterpolator(Interpolator):
             del self.trials
 
 
-class TimeIntervalInterpolator(Interpolator):
+class TimeIntervalInterpolator(Interpolator, IntervalSource):
     """Interpolator for labeled time intervals.
 
     Maps time points to boolean membership in labeled intervals. Given a
@@ -795,6 +833,47 @@ class TimeIntervalInterpolator(Interpolator):
                 label: np.load(self.root_folder / filename)
                 for label, filename in self.meta_labels.items()
             }
+
+    def intervals(self, label: str) -> np.ndarray:
+        """Return the intervals of one label.
+
+        Parameters
+        ----------
+        label : str
+            A label from the ``labels`` mapping in ``meta.yml``.
+
+        Returns
+        -------
+        numpy.ndarray
+            The label's ``[start, end)`` rows, sorted by start. Rows that end
+            before they start are dropped with a warning, as in
+            :meth:`interpolate`.
+
+        Raises
+        ------
+        MissingIntervals
+            If ``meta.yml`` has no such label.
+        """
+        if label not in self.meta_labels:
+            raise MissingIntervals(
+                f"{self.root_folder} has no label '{label}'. "
+                f"Labels: {list(self.meta_labels)}"
+            )
+        if self.cache_data:
+            rows = self.labeled_intervals[label]
+        else:
+            rows = np.load(self.root_folder / self.meta_labels[label])
+        rows = np.asarray(rows, dtype=np.float64).reshape(-1, 2)
+        invalid = rows[:, 0] > rows[:, 1]
+        if np.any(invalid):
+            warnings.warn(
+                f"Dropping {int(invalid.sum())} intervals of label '{label}' "
+                "that end before they start.",
+                UserWarning,
+                stacklevel=2,
+            )
+            rows = rows[~invalid]
+        return rows[np.argsort(rows[:, 0], kind="stable")]
 
     def interpolate(
         self, times: np.ndarray, return_valid: bool = False

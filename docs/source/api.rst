@@ -55,6 +55,39 @@ Time Intervals
    experanto.intervals.find_union_across_arrays_of_intervals
    experanto.intervals.find_complement_of_interval_array
    experanto.intervals.get_stats_for_valid_interval
+   experanto.intervals.as_interval_array
+   experanto.intervals.merge_intervals
+   experanto.intervals.intersect_intervals
+   experanto.intervals.complement_intervals
+   experanto.intervals.overlapping_rows
+   experanto.intervals.times_in_intervals
+
+.. autosummary::
+   :toctree: generated
+   :template: custom-class-template.rst
+   :nosignatures:
+
+   experanto.intervals.IntervalSource
+   experanto.intervals.MissingIntervals
+
+Sampling
+--------
+
+Sample time sources propose candidate sample times for a session, and filters
+say which time intervals are valid. See :mod:`experanto.sampling`.
+
+.. autosummary::
+   :toctree: generated
+   :template: custom-class-template.rst
+   :nosignatures:
+
+   experanto.sampling.SampleTimeSource
+   experanto.sampling.Equidistant
+   experanto.sampling.Events
+   experanto.sampling.Filter
+   experanto.sampling.Interval
+   experanto.sampling.NanFree
+   experanto.sampling.Custom
 
 Dataloaders
 -----------

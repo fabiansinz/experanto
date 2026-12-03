@@ -1,4 +1,5 @@
 import typing
+from abc import ABC, abstractmethod
 from typing import Optional
 
 import numpy as np
@@ -299,3 +300,254 @@ def get_stats_for_valid_interval(
     )
 
     return stats_string
+
+
+# Array versions of the helpers above. An interval array is a float array of
+# shape (n, 2) whose rows are half-open [start, end) intervals in seconds,
+# sorted by start. Rows may touch or overlap unless a helper says otherwise.
+
+
+class MissingIntervals(KeyError):
+    """Raised by :meth:`IntervalSource.intervals` when the requested intervals
+    do not exist in this session, for example an unknown label.
+
+    Filters with ``missing="empty"`` treat this as no intervals.
+    """
+
+
+class IntervalSource(ABC):
+    """Base class for interpolators that can describe parts of a session as intervals.
+
+    An interpolator that inherits from this class can serve as a filter through
+    :class:`experanto.sampling.Interval`. Subclasses implement
+    :meth:`intervals`, whose arguments depend on the modality.
+    """
+
+    @abstractmethod
+    def intervals(self, *args, **kwargs) -> np.ndarray:
+        """Return a sorted float array of shape ``(n, 2)`` of half-open
+        ``[start, end)`` intervals in seconds.
+
+        Raises
+        ------
+        MissingIntervals
+            If the requested intervals do not exist in this session.
+        """
+
+
+def as_interval_array(intervals) -> np.ndarray:
+    """Convert intervals to a float array of shape ``(n, 2)`` sorted by start.
+
+    Parameters
+    ----------
+    intervals : array-like or list of TimeInterval
+        Rows of ``(start, end)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float64 array of shape ``(n, 2)``, sorted by start (stable).
+
+    Raises
+    ------
+    ValueError
+        If the input does not have two columns, holds non-finite values or a
+        row ends before it starts.
+    """
+    array = np.asarray(
+        [tuple(i) for i in intervals] if isinstance(intervals, list) else intervals,
+        dtype=np.float64,
+    )
+    if array.size == 0:
+        return np.empty((0, 2), dtype=np.float64)
+    if array.ndim != 2 or array.shape[1] != 2:
+        raise ValueError(f"Intervals must have shape (n, 2), got {array.shape}.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("Intervals must be finite.")
+    if np.any(array[:, 1] < array[:, 0]):
+        raise ValueError("Every interval must end at or after its start.")
+    order = np.argsort(array[:, 0], kind="stable")
+    return array[order]
+
+
+def merge_intervals(intervals) -> np.ndarray:
+    """Merge touching and overlapping rows.
+
+    Parameters
+    ----------
+    intervals : array-like of shape (n, 2)
+        Half-open intervals, in any order.
+
+    Returns
+    -------
+    numpy.ndarray
+        The same set of times as rows that neither touch nor overlap, sorted
+        by start. Rows of zero length are dropped, since they contain no time.
+
+    Examples
+    --------
+    >>> merge_intervals([[12.0, 12.5], [12.5, 13.0]])
+    array([[12., 13.]])
+    """
+    array = as_interval_array(intervals)
+    array = array[array[:, 1] > array[:, 0]]
+    if len(array) == 0:
+        return array
+    ends_so_far = np.maximum.accumulate(array[:, 1])
+    # A row starts a new block when it starts after every earlier row has ended.
+    new_block = np.ones(len(array), dtype=bool)
+    new_block[1:] = array[1:, 0] > ends_so_far[:-1]
+    block_starts = np.flatnonzero(new_block)
+    block_ends = np.append(block_starts[1:], len(array)) - 1
+    return np.column_stack([array[block_starts, 0], ends_so_far[block_ends]])
+
+
+def intersect_intervals(a, b) -> np.ndarray:
+    """Intersect every row of ``a`` with every row of ``b``.
+
+    Rows are not merged: the result has one row for each pair of rows that
+    overlap in a non-empty interval, so the row boundaries of both inputs are
+    kept.
+
+    Parameters
+    ----------
+    a, b : array-like of shape (n, 2) and (m, 2)
+        Half-open intervals.
+
+    Returns
+    -------
+    numpy.ndarray
+        The non-empty pairwise intersections, sorted by start.
+    """
+    a = as_interval_array(a)
+    b = as_interval_array(b)
+    if len(a) == 0 or len(b) == 0:
+        return np.empty((0, 2), dtype=np.float64)
+    b_ends_so_far = np.maximum.accumulate(b[:, 1])
+    # Rows of b before `first` end before a's row starts; rows from `stop` on
+    # start after it ends. Rows in between may overlap it.
+    first = np.searchsorted(b_ends_so_far, a[:, 0], side="right")
+    stop = np.searchsorted(b[:, 0], a[:, 1], side="left")
+    counts = np.maximum(stop - first, 0)
+    a_index = np.repeat(np.arange(len(a)), counts)
+    offsets = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+    b_index = np.repeat(first, counts) + offsets
+    starts = np.maximum(a[a_index, 0], b[b_index, 0])
+    ends = np.minimum(a[a_index, 1], b[b_index, 1])
+    keep = ends > starts
+    return as_interval_array(np.column_stack([starts[keep], ends[keep]]))
+
+
+def complement_intervals(intervals, start: float, end: float) -> np.ndarray:
+    """Return the gaps of the merged intervals within ``[start, end)``.
+
+    Parameters
+    ----------
+    intervals : array-like of shape (n, 2)
+        Half-open intervals.
+    start, end : float
+        The range to take the complement in.
+
+    Returns
+    -------
+    numpy.ndarray
+        One row per gap, sorted by start.
+    """
+    merged = merge_intervals(intervals)
+    merged = merged[(merged[:, 1] > start) & (merged[:, 0] < end)]
+    bounds = np.concatenate([[start], np.clip(merged.ravel(), start, end), [end]])
+    gaps = bounds.reshape(-1, 2)
+    return gaps[gaps[:, 1] > gaps[:, 0]]
+
+
+def overlapping_rows(a, b) -> np.ndarray:
+    """Return the rows of ``a`` that overlap at least one row of ``b``.
+
+    Each selected row of ``a`` is kept whole. A row of ``b`` with zero length
+    (a single time point) counts when it lies inside a row of ``a``.
+
+    Parameters
+    ----------
+    a, b : array-like of shape (n, 2) and (m, 2)
+        Half-open intervals.
+
+    Returns
+    -------
+    numpy.ndarray
+        The selected rows of ``a``, sorted by start.
+    """
+    a = as_interval_array(a)
+    b = as_interval_array(b)
+    if len(a) == 0 or len(b) == 0:
+        return np.empty((0, 2), dtype=np.float64)
+    hit = np.zeros(len(a), dtype=bool)
+
+    spans = b[b[:, 1] > b[:, 0]]
+    if len(spans):
+        # Some row of b starting before a's row ends must end after it starts.
+        n_before = np.searchsorted(spans[:, 0], a[:, 1], side="left")
+        ends_so_far = np.maximum.accumulate(spans[:, 1])
+        has = n_before > 0
+        hit[has] = ends_so_far[n_before[has] - 1] > a[has, 0]
+
+    points = b[b[:, 1] == b[:, 0], 0]
+    if len(points):
+        lo = np.searchsorted(points, a[:, 0], side="left")
+        hi = np.searchsorted(points, a[:, 1], side="left")
+        hit |= hi > lo
+
+    return a[hit]
+
+
+def times_in_intervals(
+    times: np.ndarray,
+    intervals,
+    window: tuple[float, float] | None = None,
+    merge: bool = True,
+) -> np.ndarray:
+    """Return a boolean mask of the times that fall into the intervals.
+
+    Parameters
+    ----------
+    times : numpy.ndarray
+        1-D array of times in seconds.
+    intervals : array-like of shape (n, 2)
+        Half-open intervals.
+    window : tuple of float, optional
+        ``(before, after)``. If given, a time ``t`` is kept only when the whole
+        window ``[t + before, t + after)`` lies in the intervals. Without it,
+        ``t`` itself must lie in an interval.
+    merge : bool, default=True
+        With a window, whether the rows are merged first, so that a window
+        may span touching or overlapping rows. With ``merge=False``, the
+        window must lie inside a single row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean array of the same length as ``times``.
+    """
+    times = np.asarray(times, dtype=np.float64)
+    rows = as_interval_array(intervals)
+    if window is None:
+        rows = merge_intervals(rows)
+        lo, hi = times, times
+    else:
+        before, after = window
+        if after < before:
+            raise ValueError(f"window must satisfy before <= after, got {window}.")
+        if merge:
+            rows = merge_intervals(rows)
+        lo, hi = times + before, times + after
+    if len(rows) == 0:
+        return np.zeros(len(times), dtype=bool)
+
+    # Rows that start at or before lo; the one ending last decides.
+    n_started = np.searchsorted(rows[:, 0], lo, side="right")
+    ends_so_far = np.maximum.accumulate(rows[:, 1])
+    has = n_started > 0
+    latest_end = np.full(len(times), -np.inf)
+    latest_end[has] = ends_so_far[n_started[has] - 1]
+    if window is None:
+        return latest_end > hi
+    return latest_end >= hi
