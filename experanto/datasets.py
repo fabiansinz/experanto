@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import torchvision
 from hydra.utils import instantiate
-from omegaconf import DictConfig, ListConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig
 from torch.utils.data import Dataset
 from torchvision.transforms.v2 import Compose, Lambda, ToTensor
 
@@ -264,10 +264,13 @@ class ChunkDataset(Dataset):
         if isinstance(sample_times, SampleTimeSource):
             sampling_only = sample_times.devices() - set(modality_config.keys())
             if sampling_only:
-                experiment_config = OmegaConf.merge(
-                    modality_config,
-                    {name: {"interpolation": {}} for name in sorted(sampling_only)},
-                )
+                # A plain dict, so that struct configs (as Hydra composes
+                # them) need not accept new keys.
+                experiment_config = {
+                    name: modality_config[name] for name in modality_config
+                }
+                for name in sorted(sampling_only):
+                    experiment_config[name] = {"interpolation": {}}
         self._experiment = Experiment(
             root_folder,
             experiment_config,  # type: ignore[arg-type]

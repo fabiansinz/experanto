@@ -114,3 +114,13 @@ def test_screen_selection_keys_conflict_with_sample_times(root):
     )
     assert len(dataset) == 23  # 11 + 12 training flips
     assert dataset[0]["screen"].shape[1] == 1  # one frame per item
+
+
+def test_struct_config_with_sampling_only_devices(root):
+    cfg = _config()
+    OmegaConf.set_struct(cfg, True)
+    source = Events("breathing_events", "first_prex").where(
+        Interval("trials", "engagement")
+    )
+    dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
+    assert len(dataset) == 3
