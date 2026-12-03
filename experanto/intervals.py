@@ -1,5 +1,6 @@
 import typing
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Optional
 
 import numpy as np
@@ -333,6 +334,48 @@ class IntervalSource(ABC):
         MissingIntervals
             If the requested intervals do not exist in this session.
         """
+
+
+def merge_fields(fields: Mapping | None, kwargs: Mapping) -> dict:
+    """Merge fields given as a mapping with fields given as keywords.
+
+    Interpolators that select rows by field values take both forms: keywords
+    for the usual case, and a mapping for field names that are not valid
+    keywords or that clash with an argument, such as ``"missing"``.
+
+    Parameters
+    ----------
+    fields : Mapping or None
+        Field names and values, for example a dict or an OmegaConf
+        ``DictConfig``.
+    kwargs : Mapping
+        Field names and values given as keywords.
+
+    Returns
+    -------
+    dict
+        All fields.
+
+    Raises
+    ------
+    TypeError
+        If ``fields`` is neither None nor a mapping.
+    ValueError
+        If a field is given both in ``fields`` and as a keyword.
+    """
+    if fields is None:
+        fields = {}
+    elif not isinstance(fields, Mapping):
+        raise TypeError(
+            "Fields must be a mapping of field names to values, got "
+            f"{type(fields).__name__}."
+        )
+    both = set(fields) & set(kwargs)
+    if both:
+        raise ValueError(
+            f"Fields {sorted(both)} are given both in the dict and as keywords."
+        )
+    return {**fields, **kwargs}
 
 
 def as_interval_array(intervals) -> np.ndarray:
