@@ -8,7 +8,6 @@ from experanto.intervals import (
     TimeInterval,
     complement_intervals,
     intersect_intervals,
-    merge_fields,
     merge_intervals,
     overlapping_rows,
     times_in_intervals,
@@ -128,23 +127,27 @@ def test_interval_on_time_interval_device(experiment):
 
 
 def test_interval_on_screen_matches_trial_metadata(experiment):
-    train = Interval("screen", modality="image", tier="train").intervals(experiment)
+    train = Interval("screen", {"modality": "image", "tier": "train"}).intervals(
+        experiment
+    )
     assert len(train) == 24
     np.testing.assert_array_equal(train[:2], [[0.0, 0.5], [0.5, 1.0]])
     np.testing.assert_array_equal(train[12], [9.0, 9.5])
-    blanks = Interval("screen", modality="blank").intervals(experiment)
+    blanks = Interval("screen", {"modality": "blank"}).intervals(experiment)
     np.testing.assert_array_equal(
         blanks, [[8.0, 8.5], [8.5, 9.0], [15.0, 15.5], [15.5, 16.0]]
     )
     # Blank trials have no tier, so they match no condition on it.
-    assert Interval("screen", tier="blank").intervals(experiment).shape == (0, 2)
+    assert Interval("screen", {"tier": "blank"}).intervals(experiment).shape == (0, 2)
 
 
 def test_screen_field_that_no_trial_has_raises_or_warns(experiment):
     with pytest.raises(MissingIntervals, match="field 'tierr'"):
-        Interval("screen", tierr="train").intervals(experiment)
+        Interval("screen", {"tierr": "train"}).intervals(experiment)
     with pytest.warns(UserWarning, match="field 'tierr'"):
-        rows = Interval("screen", tierr="train", missing="empty").intervals(experiment)
+        rows = Interval("screen", {"tierr": "train"}, missing="empty").intervals(
+            experiment
+        )
     assert rows.shape == (0, 2)
 
 
@@ -182,18 +185,42 @@ def test_missing_device_is_silent(experiment_without_opto, recwarn):
     assert not [w for w in recwarn if "opto" in str(w.message)]
 
 
-def test_screen_conditions_as_dict(experiment):
-    keywords = Interval("screen", modality="image", tier="train")
-    as_dict = Interval("screen", {"modality": "image", "tier": "train"})
-    mixed = Interval("screen", {"modality": "image"}, tier="train")
-    expected = keywords.intervals(experiment)
-    np.testing.assert_array_equal(as_dict.intervals(experiment), expected)
-    np.testing.assert_array_equal(mixed.intervals(experiment), expected)
-    # A field named like a filter argument goes in the dict.
-    with pytest.raises(MissingIntervals, match="field 'missing'"):
-        Interval("screen", {"missing": "x"}).intervals(experiment)
-    with pytest.raises(ValueError, match="both in the dict and as keywords"):
-        Interval("screen", {"tier": "train"}, tier="test").intervals(experiment)
+def test_screen_query_types(experiment):
+    from omegaconf import OmegaConf
+
+    expected = Interval("screen", {"modality": "image", "tier": "train"})
+    expected = expected.intervals(experiment)
+    as_config = Interval(
+        "screen", OmegaConf.create({"modality": "image", "tier": "train"})
+    )
+    as_callable = Interval(
+        "screen", lambda m: m.get("modality") == "image" and m.get("tier") == "train"
+    )
+    np.testing.assert_array_equal(as_config.intervals(experiment), expected)
+    np.testing.assert_array_equal(as_callable.intervals(experiment), expected)
+    assert len(Interval("screen").intervals(experiment)) == 40
+    # A field named like a filter argument is just a dict key.
+    with pytest.warns(UserWarning, match="field 'missing'"):
+        rows = Interval("screen", {"missing": "x"}, missing="empty").intervals(
+            experiment
+        )
+    assert rows.shape == (0, 2)
+    with pytest.raises(TypeError, match="screen query"):
+        Interval("screen", "train").intervals(experiment)
+
+
+def test_time_interval_query_is_a_label(experiment):
+    with pytest.raises(TypeError, match="label"):
+        Interval("trials", {"label": "engagement"}).intervals(experiment)
+    with pytest.raises(TypeError, match="label"):
+        Interval("trials").intervals(experiment)
+
+
+def test_interval_takes_one_query():
+    with pytest.raises(TypeError):
+        Interval("screen", tier="train")
+    with pytest.raises(TypeError):
+        Interval("screen", {"tier": "train"}, "extra")
 
 
 def test_events_source(experiment):
@@ -231,7 +258,7 @@ def test_engaged_onsets_without_stimulated_trials(experiment, experiment_without
 def test_chained_where_equals_and(experiment):
     source = Equidistant(rate=10)
     f = Interval("trials", "all")
-    g = ~Interval("screen", tier="test")
+    g = ~Interval("screen", {"tier": "test"})
     np.testing.assert_array_equal(
         source.where(f).where(g)(experiment), source.where(f & g)(experiment)
     )
@@ -259,7 +286,7 @@ def test_equidistant_range_stride_and_margin(experiment):
 
 def test_static_and_dynamic_screen_samples(experiment):
     every_flip = Equidistant(rate=2)
-    train_images = Interval("screen", modality="image", tier="train")
+    train_images = Interval("screen", {"modality": "image", "tier": "train"})
     # One image per chunk: a 0.5 s chunk fits only at a flip.
     static = every_flip.where(train_images, window=(0, 0.5), merge=False)
     np.testing.assert_allclose(
@@ -325,18 +352,3 @@ def test_recording_time_keeps_chunks_inside_the_recording(experiment):
         RecordingTime(), window=(-1.5, 3.0)
     )
     np.testing.assert_array_equal(onsets(experiment), [2.5, 3.0, 6.0, 9.5, 13.0, 15.0])
-
-
-def test_merge_fields():
-    from omegaconf import OmegaConf
-
-    assert merge_fields(None, {"tier": "train"}) == {"tier": "train"}
-    assert merge_fields({"missing": 1}, {"tier": "train"}) == {
-        "missing": 1,
-        "tier": "train",
-    }
-    assert merge_fields(OmegaConf.create({"tier": "train"}), {}) == {"tier": "train"}
-    with pytest.raises(ValueError, match=r"\['tier'\] are given both"):
-        merge_fields({"tier": "train"}, {"tier": "test"})
-    with pytest.raises(TypeError, match="mapping"):
-        merge_fields(["tier"], {})

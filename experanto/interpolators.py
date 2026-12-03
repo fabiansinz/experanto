@@ -7,7 +7,7 @@ import os
 import re
 import warnings
 from abc import abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -17,7 +17,7 @@ import yaml
 from numba import njit, prange
 from scipy.ndimage import gaussian_filter1d
 
-from .intervals import IntervalSource, MissingIntervals, TimeInterval, merge_fields
+from .intervals import IntervalSource, MissingIntervals, TimeInterval
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
@@ -706,52 +706,61 @@ class ScreenInterpolator(Interpolator, IntervalSource):
                 ]
         return (out, valid) if return_valid else out
 
-    def intervals(self, conditions: Mapping | None = None, **kwargs) -> np.ndarray:
-        """Return the trials whose metadata match all conditions.
+    def intervals(self, query: Mapping | Callable | None = None) -> np.ndarray:
+        """Return the trials whose metadata match a query.
 
         A trial lasts from its first frame to the first frame of the next
-        trial; the last trial ends at the screen's ``end_time``. A trial that
-        lacks a field does not match a condition on it. Blank trials, for
-        example, usually have no ``tier``; select them with
-        ``modality="blank"``, which every trial has.
+        trial; the last trial ends at the screen's ``end_time``.
 
         Parameters
         ----------
-        conditions : Mapping, optional
-            Field names and the values they must equal, as a dict or any
-            mapping such as an OmegaConf ``DictConfig``, for field names that
-            are not valid keywords, such as ``"stim-type"``, or that clash with
-            a filter's own arguments, such as ``"missing"``.
-        **kwargs
-            The same as keywords, for example ``tier="train"`` or
-            ``modality="image"``. A field may not appear in both. Without
-            conditions, every trial is returned.
+        query : Mapping or callable, optional
+            A mapping, such as a dict or an OmegaConf ``DictConfig``, of field
+            names and the values they must all equal, for example
+            ``{"modality": "image", "tier": "train"}``. A trial that lacks a
+            field does not match; blank trials, for example, usually have no
+            ``tier``, and are selected with ``{"modality": "blank"}``, a field
+            every trial has. A callable receives a trial's metadata as a dict
+            and returns whether to keep the trial. Without a query, every
+            trial is returned.
 
         Returns
         -------
         numpy.ndarray
             One row ``[start, end)`` per matching trial, sorted by start.
-            Consecutive trials stay separate rows.
+            Consecutive trials stay separate rows. A screen without trials
+            gives no rows.
 
         Raises
         ------
         MissingIntervals
-            If no trial has one of the fields, which is usually a typo.
+            If no trial has one of the fields of a mapping, which is usually
+            a typo.
+        TypeError
+            If the query is neither None, a mapping nor a callable.
         """
-        conditions = merge_fields(conditions, kwargs)
+        if query is not None and not isinstance(query, Mapping) and not callable(query):
+            raise TypeError(
+                "A screen query is a mapping of trial metadata fields to values "
+                "or a callable that takes a trial's metadata, got "
+                f"{type(query).__name__}."
+            )
         if not self.trials:
             return np.empty((0, 2), dtype=np.float64)
         first_frames = np.array([t.first_frame_idx for t in self.trials])
         starts = self.timestamps[first_frames].astype(np.float64)
         ends = np.append(starts[1:], self.end_time).astype(np.float64)
         keep = np.ones(len(self.trials), dtype=bool)
-        for field, value in conditions.items():
-            values = [trial.get_meta(field) for trial in self.trials]
-            if all(v is None for v in values):
-                raise MissingIntervals(
-                    f"{self.root_folder} has no trial with the field '{field}'."
-                )
-            keep &= np.array([v is not None and v == value for v in values])
+        if isinstance(query, Mapping):
+            for field, value in query.items():
+                values = [trial.get_meta(field) for trial in self.trials]
+                if all(v is None for v in values):
+                    raise MissingIntervals(
+                        f"{self.root_folder} has no trial with the field '{field}'."
+                    )
+                keep &= np.array([v is not None and v == value for v in values])
+        elif query is not None:
+            keep = np.array([bool(query(dict(t._meta_data))) for t in self.trials])
         rows = np.column_stack([starts[keep], ends[keep]])
         return rows[np.argsort(rows[:, 0], kind="stable")]
 
@@ -846,12 +855,12 @@ class TimeIntervalInterpolator(Interpolator, IntervalSource):
                 for label, filename in self.meta_labels.items()
             }
 
-    def intervals(self, label: str) -> np.ndarray:
+    def intervals(self, query: str | None = None) -> np.ndarray:
         """Return the intervals of one label.
 
         Parameters
         ----------
-        label : str
+        query : str
             A label from the ``labels`` mapping in ``meta.yml``.
 
         Returns
@@ -865,7 +874,15 @@ class TimeIntervalInterpolator(Interpolator, IntervalSource):
         ------
         MissingIntervals
             If ``meta.yml`` has no such label.
+        TypeError
+            If the query is not a label.
         """
+        if not isinstance(query, str):
+            raise TypeError(
+                "A time_interval query is a label (str), got "
+                f"{type(query).__name__}. Labels: {list(self.meta_labels)}"
+            )
+        label = query
         if label not in self.meta_labels:
             raise MissingIntervals(
                 f"{self.root_folder} has no label '{label}'. "

@@ -138,17 +138,18 @@ class Interval(Filter):
     device : str
         Folder name of a device whose interpolator is an
         :class:`~experanto.intervals.IntervalSource`.
-    *args, **kwargs
-        Passed to the device's ``intervals`` method. Their meaning depends on
-        the modality: a ``time_interval`` device takes a label, a screen takes
-        conditions on its trial metadata, as keywords or as one dict (for
-        field names such as ``missing`` or ``stim-type``).
+    query : optional
+        Passed to the device's ``intervals`` method, which decides what it
+        means: a ``time_interval`` device takes a label, and a screen takes a
+        dict of trial metadata fields that must all match, or a callable that
+        receives a trial's metadata and returns whether to keep it. A device
+        raises ``TypeError`` for a query type it does not accept.
     missing : {"error", "empty"}, default="error"
         What to do when the session has no such device or the device has no
-        such label. ``"empty"`` treats them as having no intervals. A missing
-        device is expected (a session without opto has no ``opto`` folder)
-        and passes silently. A device that exists but lacks the label gives a
-        warning, since a misspelled label looks the same: with
+        such label or field. ``"empty"`` treats them as having no intervals. A
+        missing device is expected (a session without opto has no ``opto``
+        folder) and passes silently. A device that exists but lacks the label
+        or field gives a warning, since a misspelled name looks the same: with
         ``missing="empty"``, ``Interval("opto", "plse")`` selects nothing in
         every session, and the warning is the only sign of the typo.
 
@@ -156,19 +157,18 @@ class Interval(Filter):
     --------
     >>> Interval("trials", "engagement")  # a time_interval label
     Interval('trials', 'engagement')
-    >>> Interval("screen", modality="image", tier="train")  # screen trials
-    Interval('screen', modality='image', tier='train')
+    >>> Interval("screen", {"modality": "image", "tier": "train"})  # screen trials
+    Interval('screen', {'modality': 'image', 'tier': 'train'})
     """
 
-    def __init__(self, device: str, *args, missing: str = "error", **kwargs) -> None:
+    def __init__(self, device: str, query: Any = None, *, missing: str = "error"):
         if not isinstance(device, str):
             raise TypeError(
                 "Interval takes a device name, so that it reads the intervals of "
                 f"the experiment it is evaluated on; got {type(device).__name__}."
             )
         self.device = device
-        self.args = args
-        self.kwargs = kwargs
+        self.query = query
         self.missing = _check_missing(missing)
 
     def intervals(self, experiment: Experiment) -> np.ndarray:
@@ -180,7 +180,7 @@ class Interval(Filter):
                 f"'{self.device}' ({type(device).__name__}) provides no intervals."
             )
         try:
-            rows = device.intervals(*self.args, **self.kwargs)
+            rows = device.intervals(self.query)
         except MissingIntervals as e:
             if self.missing == "empty":
                 warnings.warn(
@@ -195,8 +195,9 @@ class Interval(Filter):
         return as_interval_array(rows)
 
     def __repr__(self) -> str:
-        parts = [repr(self.device)] + [repr(a) for a in self.args]
-        parts += [f"{k}={v!r}" for k, v in self.kwargs.items()]
+        parts = [repr(self.device)]
+        if self.query is not None:
+            parts.append(repr(self.query))
         if self.missing != "error":
             parts.append(f"missing={self.missing!r}")
         return f"Interval({', '.join(parts)})"

@@ -1,7 +1,6 @@
 import typing
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -321,61 +320,36 @@ class IntervalSource(ABC):
 
     An interpolator that inherits from this class can serve as a filter through
     :class:`experanto.sampling.Interval`. Subclasses implement
-    :meth:`intervals`, whose arguments depend on the modality.
+    :meth:`intervals`, which takes a single query whose type depends on the
+    modality.
     """
 
     @abstractmethod
-    def intervals(self, *args, **kwargs) -> np.ndarray:
-        """Return a sorted float array of shape ``(n, 2)`` of half-open
-        ``[start, end)`` intervals in seconds.
+    def intervals(self, query: Any = None) -> np.ndarray:
+        """Return the intervals that match a query.
+
+        Parameters
+        ----------
+        query : optional
+            What to select. Each modality accepts its own types: a
+            ``time_interval`` device takes a label (str); a device with
+            metadata per row, such as a screen, takes a mapping of field
+            values that must all match, or a callable that receives a row's
+            metadata and returns whether to keep the row.
+
+        Returns
+        -------
+        numpy.ndarray
+            A sorted float array of shape ``(n, 2)`` of half-open
+            ``[start, end)`` intervals in seconds.
 
         Raises
         ------
         MissingIntervals
             If the requested intervals do not exist in this session.
+        TypeError
+            If the device does not accept this type of query.
         """
-
-
-def merge_fields(fields: Mapping | None, kwargs: Mapping) -> dict:
-    """Merge fields given as a mapping with fields given as keywords.
-
-    Interpolators that select rows by field values take both forms: keywords
-    for the usual case, and a mapping for field names that are not valid
-    keywords or that clash with an argument, such as ``"missing"``.
-
-    Parameters
-    ----------
-    fields : Mapping or None
-        Field names and values, for example a dict or an OmegaConf
-        ``DictConfig``.
-    kwargs : Mapping
-        Field names and values given as keywords.
-
-    Returns
-    -------
-    dict
-        All fields.
-
-    Raises
-    ------
-    TypeError
-        If ``fields`` is neither None nor a mapping.
-    ValueError
-        If a field is given both in ``fields`` and as a keyword.
-    """
-    if fields is None:
-        fields = {}
-    elif not isinstance(fields, Mapping):
-        raise TypeError(
-            "Fields must be a mapping of field names to values, got "
-            f"{type(fields).__name__}."
-        )
-    both = set(fields) & set(kwargs)
-    if both:
-        raise ValueError(
-            f"Fields {sorted(both)} are given both in the dict and as keywords."
-        )
-    return {**fields, **kwargs}
 
 
 def as_interval_array(intervals) -> np.ndarray:
