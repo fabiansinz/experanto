@@ -7,6 +7,7 @@ import os
 import re
 import warnings
 from abc import abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -16,7 +17,7 @@ import yaml
 from numba import njit, prange
 from scipy.ndimage import gaussian_filter1d
 
-from .intervals import IntervalSource, MissingIntervals, TimeInterval
+from .intervals import IntervalSource, MissingIntervals, TimeInterval, merge_fields
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
@@ -705,7 +706,7 @@ class ScreenInterpolator(Interpolator, IntervalSource):
                 ]
         return (out, valid) if return_valid else out
 
-    def intervals(self, conditions: dict | None = None, **kwargs) -> np.ndarray:
+    def intervals(self, conditions: Mapping | None = None, **kwargs) -> np.ndarray:
         """Return the trials whose metadata match all conditions.
 
         A trial lasts from its first frame to the first frame of the next
@@ -716,8 +717,9 @@ class ScreenInterpolator(Interpolator, IntervalSource):
 
         Parameters
         ----------
-        conditions : dict, optional
-            Field names and the values they must equal, for field names that
+        conditions : Mapping, optional
+            Field names and the values they must equal, as a dict or any
+            mapping such as an OmegaConf ``DictConfig``, for field names that
             are not valid keywords, such as ``"stim-type"``, or that clash with
             a filter's own arguments, such as ``"missing"``.
         **kwargs
@@ -731,13 +733,7 @@ class ScreenInterpolator(Interpolator, IntervalSource):
             One row ``[start, end)`` per matching trial, sorted by start.
             Consecutive trials stay separate rows.
         """
-        conditions = dict(conditions or {})
-        both = set(conditions) & set(kwargs)
-        if both:
-            raise ValueError(
-                f"Fields {sorted(both)} are given both in the dict and as keywords."
-            )
-        conditions.update(kwargs)
+        conditions = merge_fields(conditions, kwargs)
         if not self.trials:
             return np.empty((0, 2), dtype=np.float64)
         first_frames = np.array([t.first_frame_idx for t in self.trials])

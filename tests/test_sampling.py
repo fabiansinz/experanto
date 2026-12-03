@@ -8,6 +8,7 @@ from experanto.intervals import (
     TimeInterval,
     complement_intervals,
     intersect_intervals,
+    merge_fields,
     merge_intervals,
     overlapping_rows,
     times_in_intervals,
@@ -314,3 +315,18 @@ def test_recording_time_keeps_chunks_inside_the_recording(experiment):
         RecordingTime(), window=(-1.5, 3.0)
     )
     np.testing.assert_array_equal(onsets(experiment), [2.5, 3.0, 6.0, 9.5, 13.0, 15.0])
+
+
+def test_merge_fields():
+    from omegaconf import OmegaConf
+
+    assert merge_fields(None, {"tier": "train"}) == {"tier": "train"}
+    assert merge_fields({"missing": 1}, {"tier": "train"}) == {
+        "missing": 1,
+        "tier": "train",
+    }
+    assert merge_fields(OmegaConf.create({"tier": "train"}), {}) == {"tier": "train"}
+    with pytest.raises(ValueError, match=r"\['tier'\] are given both"):
+        merge_fields({"tier": "train"}, {"tier": "test"})
+    with pytest.raises(TypeError, match="mapping"):
+        merge_fields(["tier"], {})
