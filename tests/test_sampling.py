@@ -268,3 +268,13 @@ def test_sources_are_descriptions(experiment):
     with pytest.raises(KeyError):
         source(experiment)
     assert "where" in repr(source)
+
+
+def test_devices_lists_every_device_read():
+    source = Events("breathing_events", "first_prex").where(
+        Interval("trials", "engagement")
+        & ~Interval("trials", "all").overlapping(Interval("opto", "pulse"))
+        & NanFree("breathing")
+    )
+    assert source.devices() == {"breathing_events", "trials", "opto", "breathing"}
+    assert Equidistant(rate=1).where(Custom(lambda e: [])).devices() == set()
