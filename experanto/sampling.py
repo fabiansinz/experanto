@@ -92,6 +92,11 @@ class Filter(ABC):
     def intervals(self, experiment: Experiment) -> np.ndarray:
         """Return the valid intervals of this session."""
 
+    def devices(self) -> set[str]:
+        """Return the names of the devices this filter reads."""
+        device = getattr(self, "device", None)
+        return {device} if device is not None else set()
+
     def __and__(self, other: Filter) -> Filter:
         return _And(self, _as_filter(other))
 
@@ -258,6 +263,9 @@ class _And(Filter):
     def __init__(self, left: Filter, right: Filter) -> None:
         self.left, self.right = left, right
 
+    def devices(self) -> set[str]:
+        return self.left.devices() | self.right.devices()
+
     def intervals(self, experiment: Experiment) -> np.ndarray:
         return intersect_intervals(
             self.left.intervals(experiment), self.right.intervals(experiment)
@@ -270,6 +278,9 @@ class _And(Filter):
 class _Or(Filter):
     def __init__(self, left: Filter, right: Filter) -> None:
         self.left, self.right = left, right
+
+    def devices(self) -> set[str]:
+        return self.left.devices() | self.right.devices()
 
     def intervals(self, experiment: Experiment) -> np.ndarray:
         return as_interval_array(
@@ -289,6 +300,9 @@ class _Not(Filter):
     def __init__(self, inner: Filter) -> None:
         self.inner = inner
 
+    def devices(self) -> set[str]:
+        return self.inner.devices()
+
     def intervals(self, experiment: Experiment) -> np.ndarray:
         return complement_intervals(
             self.inner.intervals(experiment),
@@ -303,6 +317,9 @@ class _Not(Filter):
 class _Overlapping(Filter):
     def __init__(self, rows: Filter, other: Filter) -> None:
         self.rows, self.other = rows, other
+
+    def devices(self) -> set[str]:
+        return self.rows.devices() | self.other.devices()
 
     def intervals(self, experiment: Experiment) -> np.ndarray:
         return overlapping_rows(
@@ -326,6 +343,15 @@ class SampleTimeSource(ABC):
     @abstractmethod
     def __call__(self, experiment: Experiment) -> np.ndarray:
         """Return the candidate times of this session."""
+
+    def devices(self) -> set[str]:
+        """Return the names of the devices this source and its filters read.
+
+        :class:`Equidistant` reads the time range of every loaded device and
+        names none.
+        """
+        device = getattr(self, "device", None)
+        return {device} if device is not None else set()
 
     def where(
         self,
@@ -460,6 +486,9 @@ class _Filtered(SampleTimeSource):
         self.filter = filter
         self.window = window
         self.merge = merge
+
+    def devices(self) -> set[str]:
+        return self.source.devices() | self.filter.devices()
 
     def __call__(self, experiment: Experiment) -> np.ndarray:
         times = self.source(experiment)
