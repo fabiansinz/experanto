@@ -72,7 +72,7 @@ Interpolators that can describe parts of a session as intervals inherit from {cl
 | Interpolator | `intervals(...)` returns |
 |---|---|
 | {class}`~experanto.interpolators.TimeIntervalInterpolator` | `intervals(label)`: the intervals of one label |
-| {class}`~experanto.interpolators.ScreenInterpolator` | `intervals(conditions=None, **kwargs)`: the trials whose metadata match, given as keywords or as a dict |
+| {class}`~experanto.interpolators.ScreenInterpolator` | `intervals(conditions=None, **kwargs)`: the trials whose metadata match, given as keywords or as a dict; a trial without the field does not match |
 
 `Interval` on any other device raises (`'responses' (SpikeInterpolator) provides no intervals`). A new modality becomes usable as a filter by inheriting from `IntervalSource` and implementing `intervals`.
 
@@ -124,7 +124,7 @@ Sessions differ in what they record. A session without optogenetic stimulation h
 - `missing="error"` (the default) raises, naming the session and the device or label. A typo in a device name should not silently select everything.
 - `missing="empty"` treats the device or label as having no intervals (or `Events` as having no events). `Interval("opto", "pulse", missing="empty")` is then empty in sessions without opto, so `~Interval(...)` is the whole session and no trial counts as stimulated.
 
-A missing device passes silently with `missing="empty"`. A device that exists but lacks the label or channel gives a warning, because a misspelled name looks the same: `Interval("opto", "plse", missing="empty")` selects nothing in every session, and the warning is the only sign of the typo.
+A missing device passes silently with `missing="empty"`. A device that exists but lacks the label or channel, or a screen on which no trial has the field, gives a warning, because a misspelled name looks the same: `Interval("opto", "plse", missing="empty")` selects nothing in every session, and the warning is the only sign of the typo.
 
 ## Sample time sources
 
