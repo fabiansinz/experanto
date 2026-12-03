@@ -3,7 +3,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from experanto.datasets import ChunkDataset
-from experanto.sampling import Equidistant, Events, Interval
+from experanto.sampling import Equidistant, Events, Interval, RecordingTime
 
 from .create_session import write_session
 
@@ -124,3 +124,13 @@ def test_struct_config_with_sampling_only_devices(root):
     )
     dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
     assert len(dataset) == 3
+
+
+def test_recording_time_keeps_long_chunks_inside_the_session(root):
+    cfg = _config()
+    cfg.breathing.chunk_size = 30  # 3 s at 10 Hz
+    with pytest.raises(ValueError, match="RecordingTime"):
+        ChunkDataset(root, modality_config=cfg, sample_times=Equidistant(rate=10))
+    source = Equidistant(rate=10).where(RecordingTime(), window=(0, 3.0))
+    dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
+    assert dataset[len(dataset) - 1]["breathing"].shape == (30, 2)

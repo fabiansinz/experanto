@@ -409,7 +409,9 @@ class ChunkDataset(Dataset):
                     f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
                     f"put the chunk of '{device_name}' outside its recorded range "
                     f"[{start}, {end}], the first at {bad[0]}. The chunk runs from "
-                    f"t + {offset} to t + {offset + duration} s."
+                    f"t + {offset} to t + {offset + duration} s. To keep only "
+                    "chunks inside the recording, filter the source with "
+                    "RecordingTime() and a window that covers every chunk."
                 )
         return times
 
