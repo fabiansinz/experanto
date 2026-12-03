@@ -22,6 +22,7 @@ Issues with the package can be submitted at our `GitHub Issues page <https://git
    concepts/demo_experiment
    concepts/demo_configs
    concepts/demo_dataset
+   concepts/demo_sampling
    concepts/demo_multisession
 
 .. toctree::

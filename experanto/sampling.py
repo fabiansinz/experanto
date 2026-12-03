@@ -875,6 +875,12 @@ def from_config(config: Any, session: str | None = None) -> SampleTimeSource:
         ``_target_`` entries are resolved by experanto itself: the named
         callable is imported and called with the entry's other keys as
         keyword arguments (and ``_args_`` as positional arguments).
+
+        .. warning::
+
+           A ``_target_`` entry imports and calls whatever it names, as
+           Hydra's ``instantiate`` does. Load configs only from sources you
+           trust.
     session : str, optional
         Name of the session, to apply its overrides.
 
