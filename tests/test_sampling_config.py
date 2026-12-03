@@ -15,9 +15,9 @@ source:
   device: breathing_events
   channel: first_prex
 filters:
-  engagement: {_target_: experanto.sampling.Interval, device: trials, label: engagement}
-  trials: {_target_: experanto.sampling.Interval, device: trials, label: all}
-  opto: {_target_: experanto.sampling.Interval, device: opto, label: pulse, missing: empty}
+  engagement: {_target_: experanto.sampling.Interval, device: trials, query: engagement}
+  trials: {_target_: experanto.sampling.Interval, device: trials, query: all}
+  opto: {_target_: experanto.sampling.Interval, device: opto, query: pulse, missing: empty}
 where: "engagement & ~trials.overlapping(opto)"
 window: null
 sessions:

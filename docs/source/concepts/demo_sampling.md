@@ -21,7 +21,7 @@ for experiment in experiments:        # one Experiment per session
     times = engaged_onsets(experiment)   # np.ndarray of shape (n_samples,), seconds
 ```
 
-`Interval`'s first argument is a device, named by its folder: here `trials`, a `time_interval` signal. The remaining arguments go to that device's `intervals(...)` method, so their meaning depends on the device's modality. A `time_interval` device takes a label (`"engagement"`), and a screen takes conditions on its trial metadata (`tier="train"`).
+`Interval`'s first argument is a device, named by its folder: here `trials`, a `time_interval` signal. The second argument is a query, passed to that device's `intervals(...)` method, so its meaning depends on the device's modality. A `time_interval` device takes a label (`"engagement"`), and a screen takes a dict of conditions on its trial metadata (`{"tier": "train"}`).
 
 The same mechanics give image datasets. The source is a set of equidistant times at 30 Hz, and the filter keeps image trials of the training tier, read from the screen's trial metadata:
 
@@ -30,8 +30,8 @@ from experanto.datasets import ChunkDataset
 from experanto.sampling import Equidistant, Interval
 
 every_frame = Equidistant(rate=30)
-train_images = Interval("screen", modality="image", tier="train")
-test_images = Interval("screen", modality="image", tier="test")
+train_images = Interval("screen", {"modality": "image", "tier": "train"})
+test_images = Interval("screen", {"modality": "image", "tier": "test"})
 
 # the whole 500 ms chunk must lie in training image trials
 train_times = every_frame.where(train_images, window=(0, 0.5))
@@ -67,14 +67,14 @@ Each modality's chunk covers `[t + offset, t + offset + chunk_size / sampling_ra
 
 ## Interpolators provide intervals
 
-Interpolators that can describe parts of a session as intervals inherit from {class}`~experanto.intervals.IntervalSource`, which declares one method, `intervals(...)`. It returns a sorted array of shape `(n, 2)` of half-open `[start, end)` intervals in seconds. These interpolators implement it:
+Interpolators that can describe parts of a session as intervals inherit from {class}`~experanto.intervals.IntervalSource`, which declares one method, `intervals(query=None)`. It returns a sorted array of shape `(n, 2)` of half-open `[start, end)` intervals in seconds. These interpolators implement it:
 
-| Interpolator | `intervals(...)` returns |
+| Interpolator | Query and what `intervals(query)` returns |
 |---|---|
-| {class}`~experanto.interpolators.TimeIntervalInterpolator` | `intervals(label)`: the intervals of one label |
-| {class}`~experanto.interpolators.ScreenInterpolator` | `intervals(conditions=None, **kwargs)`: the trials whose metadata match, given as keywords or as a dict; a trial without the field does not match |
+| {class}`~experanto.interpolators.TimeIntervalInterpolator` | a label (str): the intervals of that label |
+| {class}`~experanto.interpolators.ScreenInterpolator` | a dict of metadata fields: the trials whose fields all equal the given values, where a trial without the field does not match; a callable: the trials whose metadata dict it returns True for; nothing: every trial |
 
-`Interval` on any other device raises (`'responses' (SpikeInterpolator) provides no intervals`). A new modality becomes usable as a filter by inheriting from `IntervalSource` and implementing `intervals`.
+A query of a type the device does not accept raises `TypeError`. `Interval` on any other device raises (`'responses' (SpikeInterpolator) provides no intervals`). A new modality becomes usable as a filter by inheriting from `IntervalSource` and implementing `intervals`.
 
 To inspect one session's intervals directly, call the interpolator's method: `experiment.devices["trials"].intervals("engagement")`.
 
@@ -92,17 +92,18 @@ Merging happens in one place: in `where`, when `merge=True` (the default), or on
 
 | Filter | Valid where |
 |---|---|
-| `Interval(device, *args, **kwargs)` | `experiment.devices[device].intervals(*args, **kwargs)` |
+| `Interval(device, query=None)` | `experiment.devices[device].intervals(query)` |
 | `NanFree(device, vicinity)` | the stretches of a sequence device without NaN, as `nan_filter` |
 | `Custom(fn, device=None)` | any function that returns intervals, called with the experiment, or with `device_=` the named device as the `filters` entries of a modality config are |
 | `RecordingTime()` | the range in which every loaded device recorded, one row |
 
 ```python
-Interval("trials", "engagement")             # a time_interval label
-Interval("screen", tier="train")             # screen trials
+Interval("trials", "engagement")                       # a time_interval label
+Interval("screen", {"tier": "train"})                  # screen trials
+Interval("screen", lambda m: m.get("contrast", 0) > 0.5)  # screen trials, any rule
 ```
 
-`Interval` takes only device names, so it reads the intervals of whichever experiment it is evaluated on. Screen conditions can also be given as a dict, for field names that are not valid keywords or that clash with `Interval`'s own arguments: `Interval("screen", {"stim-type": "natural", "missing": False})`.
+`Interval` takes only device names, so it reads the intervals of whichever experiment it is evaluated on. All fields of a dict must match, so a dict is an AND over fields; combining several `Interval`s takes `&` and `|`. Field names are plain dict keys, so any name works, including ones that are not Python identifiers or that equal `Interval`'s own arguments: `Interval("screen", {"stim-type": "natural", "missing": False}, missing="empty")`.
 
 Filters compose with Python's operators for sets and boolean masks:
 
@@ -113,7 +114,7 @@ Filters compose with Python's operators for sets and boolean masks:
 | `~f` | not, within the experiment's time range | the gaps of `f`'s merged time set, one row each |
 | `f.overlapping(g)` | the rows of `f` that overlap at least one row of `g`, each kept whole | |
 
-`Interval("screen", modality="image") & NanFree("responses")` thus gives one row per image trial, cut where a NaN gap falls, and adjacent trials stay separate rows. Python's precedence (`~` before `&` before `|`) matches the usual precedence of not, and, or.
+`Interval("screen", {"modality": "image"}) & NanFree("responses")` thus gives one row per image trial, cut where a NaN gap falls, and adjacent trials stay separate rows. Python's precedence (`~` before `&` before `|`) matches the usual precedence of not, and, or.
 
 `overlapping` selects whole intervals instead of combining time sets. It answers questions like "which trials had optogenetic stimulation", where the stimulation covers only part of a trial or is a single pulse. An interval of `g` with zero length counts when it lies inside an interval of `f`, since some sessions store opto pulses as one sample.
 
@@ -184,7 +185,7 @@ static = every_frame.where(train_images, window=(0, 0.5), merge=False)
 dynamic = every_frame.where(train_images, window=(0, 0.5))
 ```
 
-In both, a chunk ends where the training images end: at a test image, and at a blank or video trial, since `train_images` selects image trials only. A dynamic model that should also see blanks between images selects them too, `Interval("screen", modality="image", tier="train") | Interval("screen", modality="blank")`.
+In both, a chunk ends where the training images end: at a test image, and at a blank or video trial, since `train_images` selects image trials only. A dynamic model that should also see blanks between images selects them too, `Interval("screen", {"modality": "image", "tier": "train"}) | Interval("screen", {"modality": "blank"})`.
 
 Without a window, `where` tests only the candidate time, which is usually what event-aligned sampling needs. `Events("breathing_events", "first_prex").where(Interval("trials", "engagement"))` keeps every sniff onset that falls inside an engagement trial. The chunk read around the onset may still reach past the end of the trial, into the inter-trial interval, which is fine for a model of the response to the odor.
 
@@ -193,7 +194,7 @@ Without a window, `where` tests only the candidate time, which is usually what e
 The default config, written as a source. The window keeps the rule that the whole chunk must be valid:
 
 ```python
-valid = Interval("screen", tier="train") & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill")
+valid = Interval("screen", {"tier": "train"}) & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill")
 source = Equidistant(rate=30).where(valid, window=(0, chunk_duration))
 dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
 ```
@@ -224,12 +225,12 @@ source = Equidistant(rate=20).where(~Interval("trials", "all") & NanFree("breath
 Two kinds of screen trials:
 
 ```python
-valid = Interval("screen", stimulus="natural") | Interval("screen", stimulus="gabor")
+valid = Interval("screen", {"stimulus": "natural"}) | Interval("screen", {"stimulus": "gabor"})
 ```
 
 ## Train and test splits
 
-A split is any filter: an `Interval` on a `time_interval` signal, on screen trials (`Interval("screen", tier="test")`), or a predicate computed per fold. The recorded fact behind a fixed split, which trials repeat the test stimuli, can also be exported once as an interval label:
+A split is any filter: an `Interval` on a `time_interval` signal, on screen trials (`Interval("screen", {"tier": "test"})`), or a predicate computed per fold. The recorded fact behind a fixed split, which trials repeat the test stimuli, can also be exported once as an interval label:
 
 ```python
 train = Interval("splits", "train")
@@ -249,9 +250,9 @@ dataset:
       device: breathing_events
       channel: first_prex
     filters:
-      engagement: {_target_: experanto.sampling.Interval, device: trials, label: engagement}
-      trials: {_target_: experanto.sampling.Interval, device: trials, label: all}
-      opto: {_target_: experanto.sampling.Interval, device: opto, label: pulse, missing: empty}
+      engagement: {_target_: experanto.sampling.Interval, device: trials, query: engagement}
+      trials: {_target_: experanto.sampling.Interval, device: trials, query: all}
+      opto: {_target_: experanto.sampling.Interval, device: opto, query: pulse, missing: empty}
     where: "engagement & ~trials.overlapping(opto)"
     window: null   # or [before, after]
     merge: true
