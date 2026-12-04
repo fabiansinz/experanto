@@ -164,7 +164,7 @@ A source does not know how long the dataset's chunks are, so it can also propose
 Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))
 ```
 
-The window must cover every modality's chunk, including its offset and the interpolation window of event devices. With a centered 0.3 s window, for example, the window starts at -0.15: `window=(-0.15, 2.0)`.
+The window must cover every modality's chunk, including its offset and the interpolation window of event devices. A centered 0.3 s count window reaches 0.15 s before the first sample time and 0.15 s past the end of the chunk, so a 2 s chunk needs `window=(-0.15, 2.15)`. The error message names the window each device needs.
 
 `RecordingTime` can also combine the ranges of fewer devices. A camera that starts a minute late shortens the time every device recorded by a minute. If the model does not use the camera, keep only the times in which the responses and the screen recorded:
 
