@@ -78,6 +78,11 @@ def test_filters_without_where_are_intersected(root):
         ("engagement.intervals(trials)", "not allowed"),
         ("engagement & licks", "unknown filter 'licks'"),
         ("engagement &", "cannot parse"),
+        ("engagement.extend(1.0)", "takes two numbers"),
+        ("engagement.extend(x, 1.0)", "takes two numbers"),
+        ("engagement.extend(1.0, -1.0)", "takes two numbers"),
+        ("engagement.extend(True, 1.0)", "takes two numbers"),
+        ("engagement.extend(after=1.0, before=1.0)", "takes two numbers"),
     ],
 )
 def test_where_accepts_only_filter_expressions(where, message):
@@ -85,6 +90,31 @@ def test_where_accepts_only_filter_expressions(where, message):
     config["where"] = where
     with pytest.raises(ValueError, match=message):
         from_config(config)
+
+
+def test_where_accepts_extend(root):
+    experiment = Experiment(str(root), _all_devices())
+    config = OmegaConf.to_container(OmegaConf.create(CONFIG_YAML))
+    del config["sessions"]
+    # Exclude onsets within 1 s of any trial except the engagement trials:
+    # trials [5, 7) extended to [4, 8) excludes the onset at 5.3.
+    config["where"] = "~(trials & ~engagement).extend(1.0, 1.0)"
+    python = Events("breathing_events", "first_prex").where(
+        ~(Interval("trials", "all") & ~Interval("trials", "engagement")).extend(
+            1.0, 1.0
+        )
+    )
+    np.testing.assert_array_equal(from_config(config)(experiment), python(experiment))
+    np.testing.assert_array_equal(
+        from_config(config)(experiment), [2.2, 8.4, 12.1, 19.9]
+    )
+    config["where"] = "~trials.extend(before=0.5, after=0.0)"
+    np.testing.assert_array_equal(
+        from_config(config)(experiment),
+        Events("breathing_events", "first_prex").where(
+            ~Interval("trials", "all").extend(0.5, 0.0)
+        )(experiment),
+    )
 
 
 def test_config_errors():

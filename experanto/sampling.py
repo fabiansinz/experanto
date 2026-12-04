@@ -797,11 +797,21 @@ def _instantiate(node: Any, path: str) -> Any:
     return node
 
 
+def _is_number(node: Any) -> bool:
+    import ast
+
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    )
+
+
 def _evaluate_where(expression: str, filters: dict[str, Filter]) -> Filter:
     """Combine named filters with a restricted Python expression.
 
-    Allowed are names of filters, ``&``, ``|``, ``~``, ``.overlapping(...)``
-    and parentheses.
+    Allowed are names of filters, ``&``, ``|``, ``~``, ``.overlapping(...)``,
+    ``.extend(before, after)`` with two numbers, and parentheses.
     """
     import ast
 
@@ -831,9 +841,27 @@ def _evaluate_where(expression: str, filters: dict[str, Filter]) -> Filter:
             and not node.keywords
         ):
             return build(node.func.value).overlapping(build(node.args[0]))
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "extend"
+        ):
+            margins = list(node.args) + [k.value for k in node.keywords]
+            names = [k.arg for k in node.keywords]
+            if (
+                len(margins) == 2
+                and names in ([], ["after"], ["before", "after"])
+                and all(_is_number(m) for m in margins)
+            ):
+                before, after = (m.value for m in margins)  # type: ignore[attr-defined]
+                return build(node.func.value).extend(before, after)
+            raise ValueError(
+                f"where: {ast.unparse(node)!r} is not allowed. .extend takes two "
+                "numbers, before and after, such as .extend(2.0, 2.0)."
+            )
         raise ValueError(
             f"where: {ast.unparse(node)!r} is not allowed. Use filter names, &, |, "
-            "~, .overlapping(...) and parentheses."
+            "~, .overlapping(...), .extend(before, after) and parentheses."
         )
 
     return build(tree.body)
@@ -863,8 +891,9 @@ def from_config(config: Any, session: str | None = None) -> SampleTimeSource:
             Named ``_target_`` entries that build :class:`Filter` objects.
         ``where`` (optional)
             An expression that combines the named filters with ``&``, ``|``,
-            ``~``, ``.overlapping(...)`` and parentheses. Without it, all
-            filters are intersected.
+            ``~``, ``.overlapping(...)``, ``.extend(before, after)`` with two
+            numbers, and parentheses. Without it, all filters are
+            intersected.
         ``window``, ``merge`` (optional)
             Passed to :meth:`SampleTimeSource.where`.
         ``sessions`` (optional)

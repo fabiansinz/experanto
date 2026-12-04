@@ -128,7 +128,7 @@ train_times = Equidistant(rate=30).where(
 )
 ```
 
-Python reads `~test.extend(2.0, 2.0)` as `~(test.extend(2.0, 2.0))`. `(~test).extend(2.0, 2.0)` extends the gaps between test trials instead, so it reaches 2 s into every test trial. Extended rows can overlap, and `merge=False` in `where` still requires a chunk to lie inside a single row. The `where` expression of a config does not accept `extend` yet (#174).
+Python reads `~test.extend(2.0, 2.0)` as `~(test.extend(2.0, 2.0))`. `(~test).extend(2.0, 2.0)` extends the gaps between test trials instead, so it reaches 2 s into every test trial. Extended rows can overlap, and `merge=False` in `where` still requires a chunk to lie inside a single row. In a config, the `where` expression accepts `extend` with two numbers: `"~test.extend(2.0, 2.0) & recorded"`.
 
 {func}`~experanto.sampling.check_disjoint` checks on a session that the conditions share no time. It raises and names each overlapping pair with its first shared interval. Rows that only touch do not overlap:
 
@@ -292,7 +292,7 @@ dataset:
 
 `ChunkDataset(root, **cfg.dataset)` accepts the `sample_times` mapping as it accepts a source, so {func}`~experanto.dataloaders.get_multisession_dataloader` passes it on unchanged. {func}`~experanto.sampling.from_config` builds the source directly. A session's entry under `sessions` replaces the keys it names, and named filters one by one.
 
-YAML has no operators, so filters are named and combined by the `where` expression, parsed with Python's `ast` and restricted to names, `&`, `|`, `~`, `.overlapping(...)` and parentheses. Without `where`, all filters are intersected.
+YAML has no operators, so filters are named and combined by the `where` expression, parsed with Python's `ast` and restricted to names, `&`, `|`, `~`, `.overlapping(...)`, `.extend(before, after)` with two numbers, and parentheses. Without `where`, all filters are intersected.
 
 ```{warning}
 A `_target_` entry imports and calls whatever it names, as Hydra's `instantiate` does. Load configs only from sources you trust.
