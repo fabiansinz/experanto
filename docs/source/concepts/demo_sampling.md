@@ -130,6 +130,14 @@ train_times = Equidistant(rate=30).where(
 
 Python reads `~test.extend(2.0, 2.0)` as `~(test.extend(2.0, 2.0))`. `(~test).extend(2.0, 2.0)` extends the gaps between test trials instead, so it reaches 2 s into every test trial. Extended rows can overlap, and `merge=False` in `where` still requires a chunk to lie inside a single row. The `where` expression of a config does not accept `extend` yet (#174).
 
+{func}`~experanto.sampling.check_disjoint` checks on a session that the conditions share no time. It raises and names each overlapping pair with its first shared interval. Rows that only touch do not overlap:
+
+```python
+check_disjoint(experiment, train=~test.extend(2.0, 2.0) & RecordingTime(), test=test.extend(2.0, 2.0))
+```
+
+Checking the filters is enough when every `where` uses a window that covers the chunk and its context: then each chunk lies inside its filter.
+
 ## Missing devices and labels
 
 Sessions differ in what they record. A session without optogenetic stimulation has no `opto` folder, or an `opto` folder without the label asked for. `Interval`, `NanFree`, `Custom` with a device, and `Events` take `missing`:
