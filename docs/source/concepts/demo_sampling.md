@@ -138,6 +138,12 @@ check_disjoint(experiment, train=~test.extend(2.0, 2.0) & RecordingTime(), test=
 
 Checking the filters is enough when every `where` uses a window that covers the chunk and its context: then each chunk lies inside its filter.
 
+Whether validation and test chunks also need a gap between them is up to the user. Two rows extended by `m` on each side overlap exactly when they are less than `2 * m` apart, so extending both by half the gap checks it. For a 2 s gap:
+
+```python
+check_disjoint(experiment, val=val.extend(1.0, 1.0), test=test.extend(1.0, 1.0))
+```
+
 ## Missing devices and labels
 
 Sessions differ in what they record. A session without optogenetic stimulation has no `opto` folder, or an `opto` folder without the label asked for. `Interval`, `NanFree`, `Custom` with a device, and `Events` take `missing`:
