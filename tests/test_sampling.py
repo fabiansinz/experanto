@@ -384,3 +384,100 @@ def test_recording_time_keeps_chunks_inside_the_recording(experiment):
         RecordingTime(), window=(-1.5, 3.0)
     )
     np.testing.assert_array_equal(onsets(experiment), [2.5, 3.0, 6.0, 9.5, 13.0, 15.0])
+
+
+def _rows(*pairs):
+    return Custom(lambda exp: [TimeInterval(a, b) for a, b in pairs])
+
+
+def test_extend_adds_a_margin_to_every_row(experiment):
+    trials = Interval("trials", "all")  # [2, 4), [5, 7), [8, 10), [12, 14)
+    np.testing.assert_array_equal(
+        trials.extend(1.0, 0.5).intervals(experiment),
+        [[1.0, 4.5], [4.0, 7.5], [7.0, 10.5], [11.0, 14.5]],  # overlapping, kept apart
+    )
+    # Rows are not clipped to the session, which starts at 0 s.
+    assert trials.extend(3.0, 0.0).intervals(experiment)[0, 0] == -1.0
+    np.testing.assert_array_equal(
+        trials.extend(0.0, 0.0).intervals(experiment), trials.intervals(experiment)
+    )
+    assert _rows().extend(1.0, 1.0).intervals(experiment).shape == (0, 2)
+    assert trials.extend(1, 1).devices() == {"trials"}
+
+
+def test_extend_distributes_over_or_but_not_and_or_not(experiment):
+    f, g = _rows((0.0, 2.0)), _rows((3.0, 5.0))
+
+    def rows(filter):
+        return filter.intervals(experiment)
+
+    np.testing.assert_array_equal(
+        rows((f | g).extend(1, 1)), rows(f.extend(1, 1) | g.extend(1, 1))
+    )
+    # f and g do not overlap, but extended by 1 s they do.
+    assert rows((f & g).extend(1, 1)).shape == (0, 2)
+    np.testing.assert_array_equal(rows(f.extend(1, 1) & g.extend(1, 1)), [[2.0, 3.0]])
+
+    trials = Interval("trials", "all")
+    # (~trials).extend grows the gaps between trials into the trials.
+    np.testing.assert_array_equal(
+        rows((~trials).extend(0.5, 0.5)),
+        [[-0.5, 2.5], [3.5, 5.5], [6.5, 8.5], [9.5, 12.5], [13.5, 20.5]],
+    )
+    # ~trials.extend is ~(trials.extend): the gaps shrink by 0.5 s on each side.
+    np.testing.assert_array_equal(
+        rows(~trials.extend(0.5, 0.5)), [[0.0, 1.5], [10.5, 11.5], [14.5, 20.0]]
+    )
+
+
+def test_extend_in_where(experiment):
+    trials = Interval("trials", "all")
+    every_step = Equidistant(rate=10)
+    times = every_step(experiment)
+
+    # Away from the session's edges, extending the excluded rows equals
+    # extending the window by the same amount.
+    extended = every_step.where(~trials.extend(1.0, 1.0), window=(-0.5, 2.5))
+    widened = every_step.where(~trials, window=(-1.5, 3.5))
+    inner = (times > 2.0) & (times < 16.0)
+    np.testing.assert_allclose(
+        extended(experiment)[np.isin(extended(experiment), times[inner])],
+        widened(experiment)[np.isin(widened(experiment), times[inner])],
+    )
+
+    # The extended rows [1, 5) and [4, 8) overlap. A 2 s chunk at 3.5 s spans
+    # both, so it is kept only when the rows are merged.
+    near = trials.extend(1.0, 1.0)
+    merged = every_step.where(near, window=(0, 2.0))(experiment)
+    separate = every_step.where(near, window=(0, 2.0), merge=False)(experiment)
+    assert np.isclose(merged, 3.5).any()
+    assert not np.isclose(separate, 3.5).any()
+
+
+@pytest.mark.parametrize(
+    "before, after, error",
+    [
+        (-1.0, 0.0, ValueError),
+        (0.0, -0.5, ValueError),
+        (float("nan"), 0.0, ValueError),
+        (0.0, float("inf"), ValueError),
+        ("1", 0.0, TypeError),
+        (True, 0.0, TypeError),
+    ],
+)
+def test_extend_rejects_bad_margins(before, after, error):
+    with pytest.raises(error):
+        Interval("trials", "all").extend(before, after)
+
+
+def test_extend_repr():
+    trials = Interval("trials", "all")
+    assert repr(trials.extend(1, 0.5)) == "Interval('trials', 'all').extend(1.0, 0.5)"
+    assert (
+        repr((~trials).extend(1, 1)) == "(~Interval('trials', 'all')).extend(1.0, 1.0)"
+    )
+    assert repr(~trials.extend(1, 1)) == "~Interval('trials', 'all').extend(1.0, 1.0)"
+    assert (
+        repr((~trials).overlapping(trials))
+        == "(~Interval('trials', 'all')).overlapping(Interval('trials', 'all'))"
+    )

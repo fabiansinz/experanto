@@ -12,9 +12,10 @@ multi-session dataset. Calling a source on an
 >>> source = onsets.where(engagement)
 >>> times = source(experiment)  # doctest: +SKIP
 
-Filters compose with ``&`` (both), ``|`` (either), ``~`` (not) and
-:meth:`Filter.overlapping` (whole rows that overlap another filter). They
-return rows of half-open ``[start, end)`` intervals and never merge rows.
+Filters compose with ``&`` (both), ``|`` (either), ``~`` (not),
+:meth:`Filter.overlapping` (whole rows that overlap another filter) and
+:meth:`Filter.extend` (a margin around every row). They return rows of
+half-open ``[start, end)`` intervals and never merge rows.
 Merging happens only in :meth:`SampleTimeSource.where` with ``merge=True``,
 or with :func:`~experanto.intervals.merge_intervals`.
 """
@@ -163,6 +164,47 @@ class Filter(ABC):
         it lies inside a row.
         """
         return _Overlapping(self, _as_filter(other))
+
+    def extend(self, before: float, after: float) -> Filter:
+        """Extend every row by ``before`` seconds at its start and ``after`` at its end.
+
+        Each row ``[s, e)`` becomes ``[s - before, e + after)``. Rows stay
+        separate, so a filter with one row per trial still has one row per
+        trial, and extended rows may overlap. Rows are not clipped to the
+        session. Like every filter operation, this returns a new filter.
+
+        Extending distributes over ``|`` but not over ``&`` or ``~``. In
+        particular, ``(~f).extend(m, m)`` grows the gaps of ``f`` into ``f``,
+        while ``~f.extend(m, m)``, which Python reads as
+        ``~(f.extend(m, m))``, removes ``m`` seconds around every row of
+        ``f``.
+
+        Parameters
+        ----------
+        before, after : float
+            Seconds added before the start and after the end of each row.
+            Both must be non-negative.
+
+        Examples
+        --------
+        Training chunks with 0.5 s of context on each side, kept at least
+        2 s away from every validation and test trial:
+
+        >>> held_out = Interval("screen", {"tier": "validation"}) | Interval(
+        ...     "screen", {"tier": "test"}
+        ... )
+        >>> Equidistant(rate=30).where(
+        ...     ~held_out.extend(2.0, 2.0) & RecordingTime(), window=(-0.5, 2.5)
+        ... )  # doctest: +ELLIPSIS
+        Equidistant(...).where(...)
+        """
+        return _Extended(self, before, after)
+
+
+def _postfix_operand(filter: Filter) -> str:
+    """The repr of ``filter`` as the operand of a method call."""
+    text = repr(filter)
+    return f"({text})" if isinstance(filter, _Not) else text
 
 
 def _as_filter(value: Any) -> Filter:
@@ -444,7 +486,32 @@ class _Overlapping(Filter):
         )
 
     def __repr__(self) -> str:
-        return f"{self.rows!r}.overlapping({self.other!r})"
+        return f"{_postfix_operand(self.rows)}.overlapping({self.other!r})"
+
+
+class _Extended(Filter):
+    def __init__(self, inner: Filter, before: float, after: float) -> None:
+        for name, value in (("before", before), ("after", after)):
+            if isinstance(value, bool) or not isinstance(
+                value, (int, float, np.number)
+            ):
+                raise TypeError(f"{name} must be a number of seconds, got {value!r}.")
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(
+                    f"{name} must be a non-negative number, got {value!r}."
+                )
+        self.inner = inner
+        self.before, self.after = float(before), float(after)
+
+    def devices(self) -> set[str]:
+        return self.inner.devices()
+
+    def intervals(self, experiment: Experiment) -> np.ndarray:
+        rows = as_interval_array(self.inner.intervals(experiment))
+        return rows + np.array([-self.before, self.after])
+
+    def __repr__(self) -> str:
+        return f"{_postfix_operand(self.inner)}.extend({self.before!r}, {self.after!r})"
 
 
 # Sample time sources
