@@ -895,11 +895,11 @@ def from_config(config: Any, session: str | None = None) -> SampleTimeSource:
     ...                "device": "breathing_events", "channel": "first_prex"},
     ...     "filters": {
     ...         "engagement": {"_target_": "experanto.sampling.Interval",
-    ...                        "device": "trials", "label": "engagement"},
+    ...                        "device": "trials", "query": "engagement"},
     ...         "trials": {"_target_": "experanto.sampling.Interval",
-    ...                    "device": "trials", "label": "all"},
+    ...                    "device": "trials", "query": "all"},
     ...         "opto": {"_target_": "experanto.sampling.Interval",
-    ...                  "device": "opto", "label": "pulse", "missing": "empty"},
+    ...                  "device": "opto", "query": "pulse", "missing": "empty"},
     ...     },
     ...     "where": "engagement & ~trials.overlapping(opto)",
     ... })
