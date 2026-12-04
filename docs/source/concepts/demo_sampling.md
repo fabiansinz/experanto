@@ -63,7 +63,7 @@ len(dataset)   # one item per engaged onset; dataset[i] starts from the i-th ons
 
 Devices that the source reads but `modality_config` does not list, such as the `trials` folder above, are loaded for sampling only and are not part of the items.
 
-Each modality's chunk covers `[t + offset, t + offset + chunk_size / sampling_rate)` and must lie in that device's recorded range. The dataset checks the times, whether they come from a source or an array, and raises when they are not sorted or a chunk leaves the recording. See {class}`~experanto.sampling.RecordingTime` below for keeping chunks inside the recording.
+Each modality's chunk covers `[t + offset, t + offset + chunk_size / sampling_rate)` and must lie in that device's recorded range. The dataset checks the times, whether they come from a source or an array, and raises when they are not sorted or a chunk leaves the recording. Event devices count events in their `interpolation_window` around each sample time, so that window must lie in the recording too. See {class}`~experanto.sampling.RecordingTime` below for keeping chunks inside the recording.
 
 ## Interpolators provide intervals
 
@@ -156,7 +156,7 @@ A source does not know how long the dataset's chunks are, so it can also propose
 Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))
 ```
 
-The window must cover every modality's chunk, including its offset.
+The window must cover every modality's chunk, including its offset and the interpolation window of event devices. With a centered 0.3 s window, for example, the window starts at -0.15: `window=(-0.15, 2.0)`.
 
 `RecordingTime` can also combine the ranges of fewer devices. A camera that starts a minute late shortens the time every device recorded by a minute. If the model does not use the camera, keep only the times in which the responses and the screen recorded:
 
@@ -211,10 +211,11 @@ Without a window, `where` tests only the candidate time, which is usually what e
 
 ## Examples
 
-The default config, written as a source. The window keeps the rule that the whole chunk must be valid:
+The default config, written as a source. Here `cfg` is the default `modality_config` without the keys the source replaces: `valid_condition`, `include_blanks` and `sample_stride` on the screen, and `filters` on the other devices. `NanFree` replaces `nan_filter`, and the blank trials replace `include_blanks: True`. The window keeps the rule that the whole chunk must be valid:
 
 ```python
-valid = Interval("screen", {"tier": "train"}) & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill") & RecordingTime()
+screen = Interval("screen", {"tier": "train"}) | Interval("screen", {"modality": "blank"})
+valid = screen & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill") & RecordingTime()
 source = Equidistant(rate=30).where(valid, window=(0, chunk_duration))
 dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
 ```
