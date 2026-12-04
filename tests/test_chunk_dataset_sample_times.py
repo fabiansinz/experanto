@@ -133,7 +133,7 @@ def test_screen_selection_keys_conflict_with_sample_times(root):
         assert f"screen.{key}" in str(error.value)
 
     # Unset values are allowed.
-    screen.update(valid_condition={}, include_blanks=False, sample_stride=1)
+    screen.update(valid_condition={}, include_blanks=False, sample_stride=None)
     # The count window of breathing_events reaches 0.15 s before each time.
     source = (
         Equidistant(rate=2)

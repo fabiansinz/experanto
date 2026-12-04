@@ -370,7 +370,7 @@ class ChunkDataset(Dataset):
                 conflicts.append("screen.valid_condition")
             if screen.get("include_blanks"):
                 conflicts.append("screen.include_blanks")
-            if screen.get("sample_stride", 1) != 1:
+            if (screen.get("sample_stride") or 1) != 1:
                 conflicts.append("screen.sample_stride")
         if conflicts:
             raise ValueError(
