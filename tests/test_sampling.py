@@ -280,8 +280,52 @@ def test_equidistant_range_stride_and_margin(experiment):
     np.testing.assert_allclose(
         Equidistant(rate=2, margin=0)(experiment), np.arange(0.0, 19.5, 0.5)
     )
-    with pytest.raises(ValueError, match="share no time range"):
+    with pytest.raises(ValueError, match="leaves no time"):
         Equidistant(rate=2, margin=10)(experiment)
+
+
+def test_recording_time_devices_and_mode(experiment):
+    # Every device runs from 0 to 20 s, except the screen, which ends at 19.5 s.
+    def rows(**kwargs):
+        return RecordingTime(**kwargs).intervals(experiment)
+
+    np.testing.assert_array_equal(rows(mode="union"), [[0.0, 20.0]])
+    np.testing.assert_array_equal(rows(devices=["breathing"]), [[0.0, 20.0]])
+    np.testing.assert_array_equal(rows(devices="screen"), [[0.0, 19.5]])
+    both = ["breathing", "screen"]
+    np.testing.assert_array_equal(rows(devices=both), [[0.0, 19.5]])
+    np.testing.assert_array_equal(rows(devices=both, mode="union"), [[0.0, 20.0]])
+
+    assert RecordingTime(devices=both).devices() == {"breathing", "screen"}
+    assert repr(RecordingTime()) == "RecordingTime()"
+    assert (
+        repr(RecordingTime(devices=both, mode="union"))
+        == "RecordingTime(devices=['breathing', 'screen'], mode='union')"
+    )
+
+    with pytest.raises(KeyError, match="no device 'camera'"):
+        RecordingTime(devices=["camera"]).intervals(experiment)
+    with pytest.raises(ValueError, match="mode must be one of"):
+        RecordingTime(mode="max")
+    with pytest.raises(ValueError, match="at least one device"):
+        RecordingTime(devices=[])
+    with pytest.raises(TypeError, match="device names"):
+        RecordingTime(devices=[1])
+
+
+def test_equidistant_within(experiment):
+    union = Equidistant(rate=2, within=RecordingTime(mode="union"))
+    np.testing.assert_allclose(union(experiment), np.arange(0.5, 19.5, 0.5))
+    breathing = Equidistant(rate=2, within=RecordingTime(devices=["breathing"]))
+    np.testing.assert_allclose(breathing(experiment), np.arange(0.5, 19.5, 0.5))
+    assert breathing.devices() == {"breathing"}
+    assert Equidistant(rate=2).devices() == set()
+    assert repr(breathing) == (
+        "Equidistant(rate=2, stride=1, margin=0.5, "
+        "within=RecordingTime(devices=['breathing']))"
+    )
+    with pytest.raises(TypeError, match="within must be a RecordingTime"):
+        Equidistant(rate=2, within=Interval("trials", "all"))
 
 
 def test_static_and_dynamic_screen_samples(experiment):

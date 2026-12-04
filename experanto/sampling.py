@@ -78,10 +78,51 @@ def _empty() -> np.ndarray:
     return np.empty((0, 2), dtype=np.float64)
 
 
-def _recorded_range(experiment: Experiment) -> tuple[float, float]:
-    """Latest start and earliest end over all loaded devices."""
-    ranges = [experiment.get_valid_range(name) for name in experiment.devices]
-    return max(r[0] for r in ranges), min(r[1] for r in ranges)
+_RANGE_MODES = ("intersection", "union")
+
+
+def _recorded_range(
+    experiment: Experiment,
+    devices: tuple[str, ...] | None = None,
+    mode: str = "intersection",
+) -> tuple[float, float]:
+    """The range in which the devices recorded.
+
+    With ``mode="intersection"``, from the latest start to the earliest end
+    over the devices; with ``mode="union"``, from the earliest start to the
+    latest end. ``devices=None`` means every loaded device.
+    """
+    if devices is None:
+        names = list(experiment.devices)
+    else:
+        for name in devices:
+            _get_device(experiment, name, "error")  # raises for a missing device
+        names = list(devices)
+    ranges = [experiment.get_valid_range(name) for name in names]
+    starts = [r[0] for r in ranges]
+    ends = [r[1] for r in ranges]
+    if mode == "union":
+        return min(starts), max(ends)
+    return max(starts), min(ends)
+
+
+def _range_options(devices, mode: str) -> tuple[str, ...] | None:
+    """Check the arguments shared by RecordingTime and return the devices."""
+    if mode not in _RANGE_MODES:
+        raise ValueError(f"mode must be one of {_RANGE_MODES}, got {mode!r}.")
+    if devices is None:
+        return None
+    if isinstance(devices, str):
+        devices = [devices]
+    devices = tuple(devices)
+    if not devices:
+        raise ValueError("devices must name at least one device, or be None for all.")
+    for name in devices:
+        if not isinstance(name, str):
+            raise TypeError(
+                f"devices must be device names (str), got {type(name).__name__}."
+            )
+    return devices
 
 
 # Filters
@@ -282,25 +323,57 @@ class Custom(Filter):
 
 
 class RecordingTime(Filter):
-    """The time range in which every loaded device recorded.
+    """The time range in which the devices recorded.
 
-    One row, from the latest start time to the earliest end time over all
-    loaded devices, the range :class:`Equidistant` samples from. With a
-    window, it keeps only start times whose whole chunk lies in the
-    recording:
+    One row. By default it runs from the latest start time to the earliest
+    end time over all loaded devices, so every device recorded throughout.
+    This is the range :class:`Equidistant` samples from. With a window, it
+    keeps only start times whose whole chunk lies in the recording:
 
     >>> Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))  # doctest: +ELLIPSIS
     Equidistant(...).where(RecordingTime(), ...)
+
+    Parameters
+    ----------
+    devices : list of str, optional
+        The devices whose ranges are combined, by folder name. A single name
+        is accepted as well. Default: every loaded device. A listed device
+        the session does not have raises :class:`KeyError`.
+    mode : {"intersection", "union"}, default="intersection"
+        ``"intersection"`` runs from the latest start to the earliest end,
+        so every listed device recorded throughout. ``"union"`` runs from the
+        earliest start to the latest end, so at least one of them recorded
+        at each end. :class:`~experanto.datasets.ChunkDataset` still requires
+        every chunk to lie in the range of each device it loads.
+
+    Examples
+    --------
+    >>> RecordingTime(devices=["responses", "screen"])
+    RecordingTime(devices=['responses', 'screen'])
+    >>> RecordingTime(mode="union")
+    RecordingTime(mode='union')
     """
 
+    def __init__(self, devices=None, mode: str = "intersection") -> None:
+        self.device_names = _range_options(devices, mode)
+        self.mode = mode
+
+    def devices(self) -> set[str]:
+        return set(self.device_names or ())
+
     def intervals(self, experiment: Experiment) -> np.ndarray:
-        start, end = _recorded_range(experiment)
+        start, end = _recorded_range(experiment, self.device_names, self.mode)
         if start >= end:
             return _empty()
         return np.array([[start, end]], dtype=np.float64)
 
     def __repr__(self) -> str:
-        return "RecordingTime()"
+        args = []
+        if self.device_names is not None:
+            args.append(f"devices={list(self.device_names)!r}")
+        if self.mode != "intersection":
+            args.append(f"mode={self.mode!r}")
+        return f"RecordingTime({', '.join(args)})"
 
 
 class _And(Filter):
@@ -391,8 +464,8 @@ class SampleTimeSource(ABC):
     def devices(self) -> set[str]:
         """Return the names of the devices this source and its filters read.
 
-        :class:`Equidistant` reads the time range of every loaded device and
-        names none.
+        :class:`Equidistant` and :class:`RecordingTime` name the devices
+        they were given, and none when they read every loaded device.
         """
         device = getattr(self, "device", None)
         return {device} if device is not None else set()
@@ -430,11 +503,11 @@ class SampleTimeSource(ABC):
 
 
 class Equidistant(SampleTimeSource):
-    """Times spaced ``1 / rate`` apart over the range every device recorded.
+    """Times spaced ``1 / rate`` apart over the range the devices recorded.
 
-    The range runs from the latest start time to the earliest end time over
-    all loaded devices, shrunk by ``margin`` seconds at each end, as
-    :class:`~experanto.datasets.ChunkDataset` computes it today.
+    By default the range runs from the latest start time to the earliest end
+    time over all loaded devices, shrunk by ``margin`` seconds at each end,
+    as :class:`~experanto.datasets.ChunkDataset` computes it today.
 
     Parameters
     ----------
@@ -444,31 +517,58 @@ class Equidistant(SampleTimeSource):
         Keep every ``stride``-th time.
     margin : float, default=0.5
         Seconds removed at each end of the range.
+    within : RecordingTime, optional
+        The range to sample, for example ``RecordingTime(devices=["responses"])``
+        to ignore a camera that starts late. Default: ``RecordingTime()``.
     """
 
-    def __init__(self, rate: float, stride: int = 1, margin: float = 0.5) -> None:
+    def __init__(
+        self,
+        rate: float,
+        stride: int = 1,
+        margin: float = 0.5,
+        within: RecordingTime | None = None,
+    ) -> None:
         if rate <= 0:
             raise ValueError(f"rate must be positive, got {rate}.")
         if int(stride) != stride or stride < 1:
             raise ValueError(f"stride must be a positive integer, got {stride}.")
         if margin < 0:
             raise ValueError(f"margin must not be negative, got {margin}.")
+        if within is not None and not isinstance(within, RecordingTime):
+            raise TypeError(
+                f"within must be a RecordingTime, got {type(within).__name__}."
+            )
         self.rate = rate
         self.stride = int(stride)
         self.margin = margin
+        self.within = within if within is not None else RecordingTime()
+
+    def devices(self) -> set[str]:
+        return self.within.devices()
 
     def __call__(self, experiment: Experiment) -> np.ndarray:
-        start, end = _recorded_range(experiment)
+        start, end = _recorded_range(
+            experiment, self.within.device_names, self.within.mode
+        )
         start, end = start + self.margin, end - self.margin
         if start >= end:
             raise ValueError(
-                f"Session {experiment.root_folder}: the devices share no time range "
+                f"Session {experiment.root_folder}: {self.within!r} leaves no time "
                 f"after removing a margin of {self.margin} s at each end."
             )
         return np.arange(start, end, 1.0 / self.rate)[:: self.stride]
 
     def __repr__(self) -> str:
-        return f"Equidistant(rate={self.rate!r}, stride={self.stride!r}, margin={self.margin!r})"
+        within = (
+            ""
+            if repr(self.within) == "RecordingTime()"
+            else f", within={self.within!r}"
+        )
+        return (
+            f"Equidistant(rate={self.rate!r}, stride={self.stride!r}, "
+            f"margin={self.margin!r}{within})"
+        )
 
 
 class Events(SampleTimeSource):
