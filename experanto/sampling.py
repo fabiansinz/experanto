@@ -16,6 +16,8 @@ Filters compose with ``&`` (both), ``|`` (either), ``~`` (not),
 :meth:`Filter.overlapping` (whole rows that overlap another filter) and
 :meth:`Filter.extend` (a margin around every row). They return rows of
 half-open ``[start, end)`` intervals and never merge rows.
+:func:`check_disjoint` checks that filters, such as the training,
+validation and test conditions, share no time on a session.
 Merging happens only in :meth:`SampleTimeSource.where` with ``merge=True``,
 or with :func:`~experanto.intervals.merge_intervals`.
 """
@@ -48,6 +50,7 @@ __all__ = [
     "NanFree",
     "Custom",
     "RecordingTime",
+    "check_disjoint",
     "SampleTimeSource",
     "Equidistant",
     "Events",
@@ -515,6 +518,62 @@ class _Extended(Filter):
 
 
 # Sample time sources
+
+
+def check_disjoint(experiment: Experiment, **filters: Filter) -> None:
+    """Raise if any two of the filters overlap on the experiment.
+
+    Rows that only touch, such as ``[0, 10)`` and ``[10, 20)``, do not
+    overlap. Checking the filters is enough: ``where(f, window=w)`` keeps a
+    time only when its whole window lies in ``f``, so if the filters are
+    disjoint, so are the windows sampled from them. This holds only when each
+    ``where`` uses a window that covers the chunk and the context the model
+    reads.
+
+    Parameters
+    ----------
+    experiment : Experiment
+        The session to check.
+    **filters : Filter
+        At least two filters, named for the error message.
+
+    Raises
+    ------
+    ValueError
+        Naming each overlapping pair, the number of overlapping intervals and
+        the first of them.
+
+    Examples
+    --------
+    >>> val = Interval("screen", {"tier": "validation"})
+    >>> test = Interval("screen", {"tier": "test"})
+    >>> held_out = (val | test).extend(2.0, 2.0)
+    >>> check_disjoint(
+    ...     experiment,
+    ...     train=~held_out & RecordingTime(),
+    ...     val=val.extend(2.0, 2.0),
+    ...     test=test.extend(2.0, 2.0),
+    ... )  # doctest: +SKIP
+    """
+    if len(filters) < 2:
+        raise ValueError("check_disjoint needs at least two filters.")
+    for name, f in filters.items():
+        if not isinstance(f, Filter):
+            raise TypeError(f"{name} must be a Filter, got {type(f).__name__}.")
+    rows = {name: f.intervals(experiment) for name, f in filters.items()}
+    names = list(filters)
+    problems = []
+    for i, first in enumerate(names):
+        for second in names[i + 1 :]:
+            overlap = intersect_intervals(rows[first], rows[second])
+            if len(overlap):
+                start, end = overlap[0]
+                problems.append(
+                    f"'{first}' and '{second}' overlap in {len(overlap)} "
+                    f"interval(s), the first [{start}, {end})."
+                )
+    if problems:
+        raise ValueError("The filters are not disjoint: " + " ".join(problems))
 
 
 class SampleTimeSource(ABC):

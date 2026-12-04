@@ -19,6 +19,7 @@ from experanto.sampling import (
     Interval,
     NanFree,
     RecordingTime,
+    check_disjoint,
 )
 
 from .create_session import (
@@ -481,3 +482,37 @@ def test_extend_repr():
         repr((~trials).overlapping(trials))
         == "(~Interval('trials', 'all')).overlapping(Interval('trials', 'all'))"
     )
+
+
+def test_check_disjoint_passes_for_separated_splits(experiment):
+    val, test = _rows((2.0, 4.0)), _rows((12.0, 14.0))
+    held_out = (val | test).extend(2.0, 2.0)  # [0, 6), [10, 16)
+    check_disjoint(
+        experiment,
+        train=~held_out,  # [6, 10), [16, 20)
+        val=val.extend(2.0, 2.0),
+        test=test.extend(2.0, 2.0),
+    )
+
+
+def test_check_disjoint_reports_close_held_out_trials(experiment):
+    # Trials 1 s apart: extended by 2 s, validation [3, 9) and test [6, 12)
+    # overlap. Training [0, 3) and [12, 20) only touches them.
+    val, test = _rows((5.0, 7.0)), _rows((8.0, 10.0))
+    with pytest.raises(ValueError) as error:
+        check_disjoint(
+            experiment,
+            train=~(val | test).extend(2.0, 2.0),
+            val=val.extend(2.0, 2.0),
+            test=test.extend(2.0, 2.0),
+        )
+    message = str(error.value)
+    assert "'val' and 'test' overlap in 1 interval(s), the first [6.0, 9.0)" in message
+    assert "train" not in message
+
+
+def test_check_disjoint_rejects_bad_input(experiment):
+    with pytest.raises(ValueError, match="at least two"):
+        check_disjoint(experiment, train=RecordingTime())
+    with pytest.raises(TypeError, match="test must be a Filter"):
+        check_disjoint(experiment, train=RecordingTime(), test=[(0.0, 1.0)])

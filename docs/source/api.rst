@@ -89,6 +89,7 @@ say which time intervals are valid. See :mod:`experanto.sampling`.
    experanto.sampling.NanFree
    experanto.sampling.Custom
    experanto.sampling.RecordingTime
+   experanto.sampling.check_disjoint
 
 Dataloaders
 -----------
