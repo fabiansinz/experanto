@@ -415,15 +415,17 @@ class ChunkDataset(Dataset):
             outside = (first < start) | (last > end)
             if np.any(outside):
                 bad = times[outside]
+                lo, hi = offset - before, offset + duration + after
                 raise ValueError(
                     f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
                     f"make '{device_name}' read outside its recorded range "
                     f"[{start}, {end}], the first at {bad[0]}. An item reads "
-                    f"[t + {offset - before}, t + {offset + duration + after}) s "
-                    "of it, including the interpolation window of event "
-                    "devices. To keep only items inside the recording, filter "
-                    "the source with RecordingTime() and a window that covers "
-                    "this span for every device."
+                    f"[t {'-' if lo < 0 else '+'} {abs(lo):g}, "
+                    f"t {'-' if hi < 0 else '+'} {abs(hi):g}) s of it, including "
+                    "the interpolation window of event devices. To keep only "
+                    "items inside the recording, filter the source with "
+                    f"RecordingTime() and window=({lo:g}, {hi:g}), widened to "
+                    "cover every device."
                 )
         return self._round_into_range(times)
 

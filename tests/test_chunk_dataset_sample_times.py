@@ -83,7 +83,10 @@ def test_every_chunk_must_lie_in_the_recorded_range(root):
 def test_event_devices_need_their_count_window_inside_the_range(root):
     # The centered 0.3 s count window of breathing_events at 0.1 s starts
     # 0.05 s before the recording.
-    with pytest.raises(ValueError, match="'breathing_events'.*t \\+ -0.15"):
+    with pytest.raises(
+        ValueError,
+        match=r"'breathing_events'.*\[t - 0.15, t \+ 0.25\).*window=\(-0.15, 0.25\)",
+    ):
         ChunkDataset(root, modality_config=_config(), sample_times=np.array([0.1]))
     cfg = _config()
     cfg.breathing_events.interpolation.interpolation_align = "left"
