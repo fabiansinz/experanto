@@ -112,7 +112,7 @@ def test_screen_selection_keys_conflict_with_sample_times(root):
     dataset = ChunkDataset(
         root, modality_config=_config(screen=screen), sample_times=source
     )
-    assert len(dataset) == 23  # 11 + 12 training flips
+    assert len(dataset) == 24  # 12 + 12 training flips
     assert dataset[0]["screen"].shape[1] == 1  # one frame per item
 
 
