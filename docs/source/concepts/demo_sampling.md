@@ -63,7 +63,7 @@ len(dataset)   # one item per engaged onset; dataset[i] starts from the i-th ons
 
 Devices that the source reads but `modality_config` does not list, such as the `trials` folder above, are loaded for sampling only and are not part of the items.
 
-Each modality's chunk covers `[t + offset, t + offset + chunk_size / sampling_rate)` and must lie in that device's recorded range. The dataset checks the times, whether they come from a source or an array, and raises when they are not sorted or a chunk leaves the recording. Event devices count events in their `interpolation_window` around each sample time, so that window must lie in the recording too. See {class}`~experanto.sampling.RecordingTime` below for keeping chunks inside the recording.
+Each modality's chunk covers `[t + offset, t + offset + chunk_size / sampling_rate)` and must lie in that device's recorded range. The dataset checks the times, whether they come from a source or an array, and raises when they are not sorted or a chunk leaves the recording. Event devices count events in their `interpolation_window` around each sample time. Where that window reaches past the recording, the count includes only the recorded part, and the dataset warns. See {class}`~experanto.sampling.RecordingTime` below for keeping chunks inside the recording.
 
 ## Interpolators provide intervals
 
@@ -171,7 +171,7 @@ A source does not know how long the dataset's chunks are, so it can also propose
 Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))
 ```
 
-The window must cover every modality's chunk, including its offset and the interpolation window of event devices. A centered 0.3 s count window reaches 0.15 s before the first sample time and 0.15 s past the end of the chunk, so a 2 s chunk needs `window=(-0.15, 2.15)`. The error message names the window each device needs.
+The window must cover every modality's chunk, including its offset. The error message names the window each device needs. To keep the count windows of event devices inside the recording too, widen the window by them: a centered 0.3 s count window needs `window=(-0.15, 2.15)` for a 2 s chunk.
 
 `RecordingTime` can also combine the ranges of fewer devices. A camera that starts a minute late shortens the time every device recorded by a minute. If the model does not use the camera, keep only the times in which the responses and the screen recorded:
 
