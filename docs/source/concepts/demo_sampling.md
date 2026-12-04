@@ -141,6 +141,7 @@ Checking the filters is enough when every `where` uses a window that covers the 
 Whether validation and test chunks also need a gap between them is up to the user. Two rows extended by `m` on each side overlap exactly when they are less than `2 * m` apart, so extending both by half the gap checks it. For a 2 s gap:
 
 ```python
+val = Interval("screen", {"tier": "validation"})
 check_disjoint(experiment, val=val.extend(1.0, 1.0), test=test.extend(1.0, 1.0))
 ```
 
