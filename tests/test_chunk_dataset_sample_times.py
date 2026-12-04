@@ -1,5 +1,8 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
+import yaml
 from omegaconf import OmegaConf
 
 from experanto.datasets import ChunkDataset
@@ -77,6 +80,31 @@ def test_every_chunk_must_lie_in_the_recorded_range(root):
         ChunkDataset(root, modality_config=cfg, sample_times=np.array([1.0]))
 
 
+def test_event_devices_need_their_count_window_inside_the_range(root):
+    # The centered 0.3 s count window of breathing_events at 0.1 s starts
+    # 0.05 s before the recording.
+    with pytest.raises(ValueError, match="'breathing_events'.*t \\+ -0.15"):
+        ChunkDataset(root, modality_config=_config(), sample_times=np.array([0.1]))
+    cfg = _config()
+    cfg.breathing_events.interpolation.interpolation_align = "left"
+    dataset = ChunkDataset(root, modality_config=cfg, sample_times=np.array([0.1]))
+    assert len(dataset) == 1
+
+
+def test_rounding_does_not_drop_a_sample_at_the_device_start(root):
+    # A device start with more decimals than interpolate_precision=5 keeps
+    # its first sample: the time is moved up by one rounding step.
+    meta_path = Path(root) / "breathing" / "meta.yml"
+    meta = yaml.safe_load(meta_path.read_text())
+    meta["start_time"] = 1.123454
+    meta_path.write_text(yaml.safe_dump(meta))
+    times = np.array([1.123454, 3.0])
+    dataset = ChunkDataset(root, modality_config=_config(), sample_times=times)
+    np.testing.assert_array_equal(dataset._valid_screen_times, [1.12346, 3.0])
+    assert dataset[0]["breathing"].shape == (5, 2)
+    np.testing.assert_array_equal(times, [1.123454, 3.0])  # input unchanged
+
+
 def test_filters_conflict_with_sample_times(root):
     cfg = _config()
     cfg.breathing.filters = {"nan_filter": {"__target__": "x"}}
@@ -106,13 +134,19 @@ def test_screen_selection_keys_conflict_with_sample_times(root):
 
     # Unset values are allowed.
     screen.update(valid_condition={}, include_blanks=False, sample_stride=1)
-    source = Equidistant(rate=2).where(
-        Interval("screen", {"modality": "image", "tier": "train"}), window=(0, 0.5)
+    # The count window of breathing_events reaches 0.15 s before each time.
+    source = (
+        Equidistant(rate=2)
+        .where(
+            Interval("screen", {"modality": "image", "tier": "train"}),
+            window=(0, 0.5),
+        )
+        .where(RecordingTime(), window=(-0.15, 0.5))
     )
     dataset = ChunkDataset(
         root, modality_config=_config(screen=screen), sample_times=source
     )
-    assert len(dataset) == 24  # 12 + 12 training flips
+    assert len(dataset) == 23  # 12 + 12 training flips, without the one at 0 s
     assert dataset[0]["screen"].shape[1] == 1  # one frame per item
 
 
@@ -131,7 +165,8 @@ def test_recording_time_keeps_long_chunks_inside_the_session(root):
     cfg.breathing.chunk_size = 30  # 3 s at 10 Hz
     with pytest.raises(ValueError, match="RecordingTime"):
         ChunkDataset(root, modality_config=cfg, sample_times=Equidistant(rate=10))
-    source = Equidistant(rate=10).where(RecordingTime(), window=(0, 3.0))
+    # The window also covers the 0.15 s that breathing_events counts before t.
+    source = Equidistant(rate=10).where(RecordingTime(), window=(-0.15, 3.0))
     dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
     assert dataset[len(dataset) - 1]["breathing"].shape == (30, 2)
 

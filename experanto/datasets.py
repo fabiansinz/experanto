@@ -115,7 +115,11 @@ class ChunkDataset(Dataset):
         dataset filters nothing, and no ``screen`` device is needed. Each
         modality's chunk covers ``[t + offset, t + offset + chunk_size /
         sampling_rate)`` and must lie in that device's recorded range, or the
-        dataset raises; ``RecordingTime()`` with a window ensures this. Devices
+        dataset raises; ``RecordingTime()`` with a window ensures this. Event
+        devices also count events in their ``interpolation_window`` around
+        each sample time, so that window must lie in the range too. A time
+        that only leaves the range when rounded to ``interpolate_precision``
+        decimals is moved by one rounding step into it. Devices
         the source reads but ``modality_config`` does not list, such as a
         ``trials`` folder used as a filter, are loaded for sampling only and
         are not part of the items. Setting
@@ -384,7 +388,8 @@ class ChunkDataset(Dataset):
             times = sample_times(self._experiment)
         else:
             times = sample_times
-        times = np.asarray(times, dtype=np.float64)
+        # A copy, since times moved by rounding are written back.
+        times = np.array(times, dtype=np.float64)
         if times.ndim != 1:
             raise ValueError(
                 f"sample_times must be one-dimensional, got shape {times.shape}."
@@ -400,21 +405,90 @@ class ChunkDataset(Dataset):
         for device_name in self.device_names:
             start, end = self._experiment.get_valid_range(device_name)
             offset = self.modality_config[device_name].get("offset", 0) or 0
+            before, after = self._read_margins(device_name)
             # A chunk covers [t + offset, t + offset + chunk_size / rate), the
             # same span a window of (offset, offset + chunk_size / rate) checks.
+            # Event devices also read a window around each sample time.
             duration = self.chunk_sizes[device_name] / self.sampling_rates[device_name]
-            first = times + offset
-            outside = (first < start) | (first + duration > end)
+            first = times + offset - before
+            last = times + offset + duration + after
+            outside = (first < start) | (last > end)
             if np.any(outside):
                 bad = times[outside]
                 raise ValueError(
                     f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
-                    f"put the chunk of '{device_name}' outside its recorded range "
-                    f"[{start}, {end}], the first at {bad[0]}. The chunk covers "
-                    f"[t + {offset}, t + {offset + duration}) s. To keep only "
-                    "chunks inside the recording, filter the source with "
-                    "RecordingTime() and a window that covers every chunk."
+                    f"make '{device_name}' read outside its recorded range "
+                    f"[{start}, {end}], the first at {bad[0]}. An item reads "
+                    f"[t + {offset - before}, t + {offset + duration + after}) s "
+                    "of it, including the interpolation window of event "
+                    "devices. To keep only items inside the recording, filter "
+                    "the source with RecordingTime() and a window that covers "
+                    "this span for every device."
                 )
+        return self._round_into_range(times)
+
+    def _read_margins(self, device_name: str) -> tuple[float, float]:
+        """How far an event device reads before and after each sample time,
+        given its interpolation window; zero for other devices."""
+        device = self._experiment.devices[device_name]
+        window = getattr(device, "interpolation_window", None)
+        if window is None:
+            return 0.0, 0.0
+        return {
+            "center": (window / 2, window / 2),
+            "left": (0.0, window),
+            "right": (window, 0.0),
+        }[device.interpolation_align]
+
+    def _chunk_steps(self, device_name: str) -> tuple[int, int]:
+        """The offset and the sample spacing of a device's chunk, in steps of
+        ``10**-interpolate_precision`` s, as ``__getitem__`` reads them."""
+        offset = self.modality_config[device_name].get("offset", 0) or 0
+        return (
+            int(round(offset * self.scale_precision)),
+            int(round((1.0 / self.sampling_rates[device_name]) * self.scale_precision)),
+        )
+
+    def _round_into_range(self, times: np.ndarray) -> np.ndarray:
+        """Move a time by one rounding step where rounding alone would put a
+        sample outside its device's range.
+
+        ``__getitem__`` rounds each time to ``interpolate_precision``
+        decimals. A time at a device start with more decimals can round below
+        the start, and that sample would be dropped. Such times are moved by
+        one step of ``10**-interpolate_precision`` s into the range.
+        """
+        scale = self.scale_precision
+        steps = np.rint(times * scale).astype(np.int64)
+        moved = np.zeros(len(times), dtype=bool)
+
+        def outside(device_name):
+            start, end = self._experiment.get_valid_range(device_name)
+            before, after = self._read_margins(device_name)
+            offset, delta = self._chunk_steps(device_name)
+            n = self.chunk_sizes[device_name]
+            first = (steps + offset) / scale
+            last = (steps + offset + (n - 1) * delta) / scale
+            return first - before < start, last + after > end
+
+        for device_name in self.device_names:
+            low, high = outside(device_name)
+            steps[low] += 1
+            steps[high] -= 1
+            moved |= low | high
+        for device_name in self.device_names:
+            low, high = outside(device_name)
+            if np.any(low | high):
+                bad = times[low | high]
+                raise ValueError(
+                    f"{self.root_folder}: {len(bad)} sample times put a sample of "
+                    f"'{device_name}' outside its recorded range after rounding "
+                    f"to interpolate_precision={self.interpolate_precision} "
+                    f"decimals, the first at {bad[0]}. Increase "
+                    "interpolate_precision, or keep the times further inside "
+                    "the recording."
+                )
+        times[moved] = steps[moved] / scale
         return times
 
     def _read_trials(self) -> None:
@@ -876,15 +950,11 @@ class ChunkDataset(Dataset):
         timestamps = {}
         s = self._valid_screen_times[idx]
         for device_name in self.device_names:
-            sampling_rate = self.sampling_rates[device_name]
             chunk_size = self.chunk_sizes[device_name]
 
             # convert everything to int to avoid numerical issues
             start_time = int(round(s * self.scale_precision))
-            offset = int(
-                round(self.modality_config[device_name].offset * self.scale_precision)
-            )
-            time_delta = int(round((1.0 / sampling_rate) * self.scale_precision))
+            offset, time_delta = self._chunk_steps(device_name)
             # Generate times as ints - important as for np.floats the summation is not associative
             times = start_time + offset + np.arange(chunk_size) * time_delta
             # scale everything back to truncated values
