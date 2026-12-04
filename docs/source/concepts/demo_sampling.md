@@ -113,10 +113,22 @@ Filters compose with Python's operators for sets and boolean masks:
 | `f \| g` | either | all rows of `f` and `g`, sorted by start, possibly overlapping |
 | `~f` | not, within the experiment's time range | the gaps of `f`'s merged time set, one row each |
 | `f.overlapping(g)` | the rows of `f` that overlap at least one row of `g`, each kept whole | |
+| `f.extend(before, after)` | every row of `f`, `before` seconds earlier and `after` seconds later | each row `[s, e)` becomes `[s - before, e + after)`, not merged or clipped |
 
 `Interval("screen", {"modality": "image"}) & NanFree("responses")` thus gives one row per image trial, cut where a NaN gap falls, and adjacent trials stay separate rows. Python's precedence (`~` before `&` before `|`) matches the usual precedence of not, and, or.
 
 `overlapping` selects whole intervals instead of combining time sets. It answers questions like "which trials had optogenetic stimulation", where the stimulation covers only part of a trial or is a single pulse. An interval of `g` with zero length counts when it lies inside an interval of `f`, since some sessions store opto pulses as one sample.
+
+`extend` adds a margin around every row. To keep training chunks 2 s away from every test trial, extend the test trials and exclude them:
+
+```python
+test = Interval("screen", {"tier": "test"})
+train_times = Equidistant(rate=30).where(
+    ~test.extend(2.0, 2.0) & RecordingTime(), window=(0, 0.5)
+)
+```
+
+Python reads `~test.extend(2.0, 2.0)` as `~(test.extend(2.0, 2.0))`. `(~test).extend(2.0, 2.0)` extends the gaps between test trials instead, so it reaches 2 s into every test trial. Extended rows can overlap, and `merge=False` in `where` still requires a chunk to lie inside a single row. The `where` expression of a config does not accept `extend` yet (#174).
 
 ## Missing devices and labels
 
