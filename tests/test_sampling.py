@@ -272,16 +272,19 @@ def test_or_keeps_rows(experiment):
     assert np.all(np.diff(rows[:, 0]) >= 0)
 
 
-def test_equidistant_range_stride_and_margin(experiment):
-    # Devices end at 20 s, except the screen at 19.5 s.
+def test_equidistant_covers_the_session_and_strides(experiment):
+    # Devices run from 0 to 20 s, except the screen, which ends at 19.5 s.
     times = Equidistant(rate=2)(experiment)
-    np.testing.assert_allclose(times, np.arange(0.5, 19.0, 0.5))
+    np.testing.assert_allclose(times, np.arange(0.0, 20.0, 0.5))
     np.testing.assert_allclose(Equidistant(rate=2, stride=2)(experiment), times[::2])
+    # RecordingTime narrows the range to the time every device recorded.
     np.testing.assert_allclose(
-        Equidistant(rate=2, margin=0)(experiment), np.arange(0.0, 19.5, 0.5)
+        Equidistant(rate=2).where(RecordingTime())(experiment),
+        np.arange(0.0, 19.5, 0.5),
     )
-    with pytest.raises(ValueError, match="leaves no time"):
-        Equidistant(rate=2, margin=10)(experiment)
+    assert repr(Equidistant(rate=2)) == "Equidistant(rate=2, stride=1)"
+    with pytest.raises(ValueError, match="rate must be positive"):
+        Equidistant(rate=0)
 
 
 def test_recording_time_devices_and_mode(experiment):
@@ -313,21 +316,6 @@ def test_recording_time_devices_and_mode(experiment):
         RecordingTime(devices=[1])
 
 
-def test_equidistant_within(experiment):
-    union = Equidistant(rate=2, within=RecordingTime(mode="union"))
-    np.testing.assert_allclose(union(experiment), np.arange(0.5, 19.5, 0.5))
-    breathing = Equidistant(rate=2, within=RecordingTime(devices=["breathing"]))
-    np.testing.assert_allclose(breathing(experiment), np.arange(0.5, 19.5, 0.5))
-    assert breathing.devices() == {"breathing"}
-    assert Equidistant(rate=2).devices() == set()
-    assert repr(breathing) == (
-        "Equidistant(rate=2, stride=1, margin=0.5, "
-        "within=RecordingTime(devices=['breathing']))"
-    )
-    with pytest.raises(TypeError, match="within must be a RecordingTime"):
-        Equidistant(rate=2, within=Interval("trials", "all"))
-
-
 def test_static_and_dynamic_screen_samples(experiment):
     every_flip = Equidistant(rate=2)
     train_images = Interval("screen", {"modality": "image", "tier": "train"})
@@ -335,13 +323,13 @@ def test_static_and_dynamic_screen_samples(experiment):
     static = every_flip.where(train_images, window=(0, 0.5), merge=False)
     np.testing.assert_allclose(
         static(experiment),
-        np.concatenate([np.arange(0.5, 6.0, 0.5), np.arange(9.0, 15.0, 0.5)]),
+        np.concatenate([np.arange(0.0, 6.0, 0.5), np.arange(9.0, 15.0, 0.5)]),
     )
     # Chunks of 1 s across flips, never into test images or blanks.
     dynamic = every_flip.where(train_images, window=(0, 1.0))
     np.testing.assert_allclose(
         dynamic(experiment),
-        np.concatenate([np.arange(0.5, 5.5, 0.5), np.arange(9.0, 14.5, 0.5)]),
+        np.concatenate([np.arange(0.0, 5.5, 0.5), np.arange(9.0, 14.5, 0.5)]),
     )
     assert (
         len(every_flip.where(train_images, window=(0, 1.0), merge=False)(experiment))
@@ -389,7 +377,7 @@ def test_recording_time_keeps_chunks_inside_the_recording(experiment):
     np.testing.assert_array_equal(RecordingTime().intervals(experiment), [[0.0, 19.5]])
     assert RecordingTime().devices() == set()
     times = Equidistant(rate=2).where(RecordingTime(), window=(0, 3.0))(experiment)
-    np.testing.assert_allclose(times, np.arange(0.5, 17.0, 0.5))
+    np.testing.assert_allclose(times, np.arange(0.0, 17.0, 0.5))
     # A chunk from 1.5 s before to 3 s after each inhalation: the one at
     # 1.0 s would start before the recording.
     onsets = Events("breathing_events", "inh").where(
