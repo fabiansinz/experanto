@@ -95,7 +95,7 @@ Merging happens in one place: in `where`, when `merge=True` (the default), or on
 | `Interval(device, query=None)` | `experiment.devices[device].intervals(query)` |
 | `NanFree(device, vicinity)` | the stretches of a sequence device without NaN, as `nan_filter` |
 | `Custom(fn, device=None)` | any function that returns intervals, called with the experiment, or with `device_=` the named device as the `filters` entries of a modality config are |
-| `RecordingTime()` | the range in which every loaded device recorded, one row |
+| `RecordingTime(devices=None, mode="intersection")` | the range in which the devices recorded, one row: from the latest start to the earliest end, or with `mode="union"` from the earliest start to the latest end; `devices` lists folder names, default every loaded device |
 
 ```python
 Interval("trials", "engagement")                       # a time_interval label
@@ -133,10 +133,18 @@ A source is an instance of a subclass of {class}`~experanto.sampling.SampleTimeS
 
 | Source | Candidate times |
 |---|---|
-| `Equidistant(rate, stride=1, margin=0.5)` | times spaced `1 / rate` apart over the range in which every device recorded, shortened by `margin` seconds at each end, keeping every `stride`-th |
+| `Equidistant(rate, stride=1, margin=0.5, within=None)` | times spaced `1 / rate` apart over the range of `within` (default `RecordingTime()`), shortened by `margin` seconds at each end, keeping every `stride`-th |
 | `Events(device, channel)` | the event times of one channel of an `events` (or `spikes`) device |
 
 `Equidistant` takes its range from the session: the latest start time and the earliest end time over all loaded devices, so every device has data at every candidate, shrunk by `margin` seconds at each end. The rate is not taken from any device; it is a choice about the dataset.
+
+To sample a different range, pass it as `within`. A camera that starts a minute late shortens the default range by a minute. If the model does not use the camera, sample over the devices it does use:
+
+```python
+Equidistant(rate=30, within=RecordingTime(devices=["responses", "screen"]))
+```
+
+With `mode="union"`, the range runs from the earliest start to the latest end, so some devices have no data at the ends. `ChunkDataset` still requires each chunk to lie in the range of every device it loads.
 
 A source does not know how long the dataset's chunks are, so it can propose a start time whose chunk runs past the end of the recording, for example the last `Equidistant` times with a 2 s chunk, or an event onset near the end of the session. The dataset raises on such times rather than dropping them. `RecordingTime()` with a window keeps only start times whose whole chunk lies in the recording, for any source:
 
