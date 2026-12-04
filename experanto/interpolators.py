@@ -1228,7 +1228,9 @@ class EventInterpolator(Interpolator):
         file is always read into RAM. Default is False.
     interpolation_window : float, optional
         Width of the window in which events are counted, in the same time
-        units as the event times. Default is 0.3.
+        units as the event times. Default is 0.3. A queried time is valid
+        when it lies in ``[start_time, end_time]``. Where its window reaches
+        past that range, only the events inside the range are counted.
     interpolation_align : str, optional
         Position of the window relative to the queried time ``t``.
 

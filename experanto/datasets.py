@@ -4,6 +4,7 @@ import importlib
 import json
 import logging
 import os
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -116,8 +117,9 @@ class ChunkDataset(Dataset):
         modality's chunk covers ``[t + offset, t + offset + chunk_size /
         sampling_rate)`` and must lie in that device's recorded range, or the
         dataset raises; ``RecordingTime()`` with a window ensures this. Event
-        devices also count events in their ``interpolation_window`` around
-        each sample time, so that window must lie in the range too. A time
+        devices count events in their ``interpolation_window`` around each
+        sample time. Where that window reaches past the recording, the count
+        includes only the recorded part, and the dataset warns. A time
         that only leaves the range when rounded to ``interpolate_precision``
         decimals is moved by one rounding step into it. Devices
         the source reads but ``modality_config`` does not list, such as a
@@ -405,28 +407,43 @@ class ChunkDataset(Dataset):
         for device_name in self.device_names:
             start, end = self._experiment.get_valid_range(device_name)
             offset = self.modality_config[device_name].get("offset", 0) or 0
-            before, after = self._read_margins(device_name)
             # A chunk covers [t + offset, t + offset + chunk_size / rate), the
             # same span a window of (offset, offset + chunk_size / rate) checks.
-            # Event devices also read a window around each sample time.
+            # An interpolator drops query times outside its range, so such a
+            # chunk would come back short.
             duration = self.chunk_sizes[device_name] / self.sampling_rates[device_name]
-            first = times + offset - before
-            last = times + offset + duration + after
-            outside = (first < start) | (last > end)
+            first = times + offset
+            outside = (first < start) | (first + duration > end)
             if np.any(outside):
                 bad = times[outside]
-                lo, hi = offset - before, offset + duration + after
                 raise ValueError(
                     f"{self.root_folder}: {len(bad)} of {len(times)} sample times "
-                    f"make '{device_name}' read outside its recorded range "
-                    f"[{start}, {end}], the first at {bad[0]}. An item reads "
-                    f"[t {'-' if lo < 0 else '+'} {abs(lo):g}, "
-                    f"t {'-' if hi < 0 else '+'} {abs(hi):g}) s of it, including "
-                    "the interpolation window of event devices. To keep only "
-                    "items inside the recording, filter the source with "
-                    f"RecordingTime() and window=({lo:g}, {hi:g}), widened to "
-                    "cover every device."
+                    f"put the chunk of '{device_name}' outside its recorded range "
+                    f"[{start}, {end}], the first at {bad[0]}. The chunk covers "
+                    f"[t {'-' if offset < 0 else '+'} {abs(offset):g}, "
+                    f"t + {offset + duration:g}) s. To keep only chunks inside "
+                    "the recording, filter the source with RecordingTime() and "
+                    f"window=({offset:g}, {offset + duration:g}), widened to cover "
+                    "every device."
                 )
+            # Event devices count events in a window around each sample time.
+            # A window past the recording keeps the item's shape, but counts
+            # only the recorded part, so it warns instead of raising.
+            before, after = self._read_margins(device_name)
+            if before or after:
+                partial = (first - before < start) | (first + duration + after > end)
+                if np.any(partial):
+                    warnings.warn(
+                        f"{self.root_folder}: for {int(partial.sum())} of "
+                        f"{len(times)} sample times, the count window of "
+                        f"'{device_name}' reaches past its recorded range "
+                        f"[{start}, {end}], the first at {times[partial][0]}. "
+                        "Their counts include only the recorded part. To avoid "
+                        f"it, use window=({offset - before:g}, "
+                        f"{offset + duration + after:g}) with RecordingTime().",
+                        UserWarning,
+                        stacklevel=3,
+                    )
         return self._round_into_range(times)
 
     def _read_margins(self, device_name: str) -> tuple[float, float]:
@@ -466,12 +483,11 @@ class ChunkDataset(Dataset):
 
         def outside(device_name):
             start, end = self._experiment.get_valid_range(device_name)
-            before, after = self._read_margins(device_name)
             offset, delta = self._chunk_steps(device_name)
             n = self.chunk_sizes[device_name]
             first = (steps + offset) / scale
             last = (steps + offset + (n - 1) * delta) / scale
-            return first - before < start, last + after > end
+            return first < start, last > end
 
         for device_name in self.device_names:
             low, high = outside(device_name)
