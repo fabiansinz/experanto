@@ -133,26 +133,26 @@ A source is an instance of a subclass of {class}`~experanto.sampling.SampleTimeS
 
 | Source | Candidate times |
 |---|---|
-| `Equidistant(rate, stride=1, margin=0.5, within=None)` | times spaced `1 / rate` apart over the range of `within` (default `RecordingTime()`), shortened by `margin` seconds at each end, keeping every `stride`-th |
+| `Equidistant(rate, stride=1)` | times spaced `1 / rate` apart over the whole session, from the earliest start to the latest end over all loaded devices, keeping every `stride`-th |
 | `Events(device, channel)` | the event times of one channel of an `events` (or `spikes`) device |
 
-`Equidistant` takes its range from the session: the latest start time and the earliest end time over all loaded devices, so every device has data at every candidate, shrunk by `margin` seconds at each end. The rate is not taken from any device; it is a choice about the dataset.
+`Equidistant` covers the whole session, so near its ends some devices may have no data. The rate is not taken from any device; it is a choice about the dataset. A filter selects the range, since a filter can only remove times and the whole session contains every range a filter can select.
 
-To sample a different range, pass it as `within`. A camera that starts a minute late shortens the default range by a minute. If the model does not use the camera, sample over the devices it does use:
-
-```python
-Equidistant(rate=30, within=RecordingTime(devices=["responses", "screen"]))
-```
-
-With `mode="union"`, the range runs from the earliest start to the latest end, so some devices have no data at the ends. `ChunkDataset` still requires each chunk to lie in the range of every device it loads.
-
-A source does not know how long the dataset's chunks are, so it can propose a start time whose chunk runs past the end of the recording, for example the last `Equidistant` times with a 2 s chunk, or an event onset near the end of the session. The dataset raises on such times rather than dropping them. `RecordingTime()` with a window keeps only start times whose whole chunk lies in the recording, for any source:
+A source does not know how long the dataset's chunks are, so it can also propose a start time whose chunk runs past the end of the recording, for example the last `Equidistant` times with a 2 s chunk, or an event onset near the end of the session. The dataset raises on such times rather than dropping them. `RecordingTime()` with a window keeps only start times whose whole chunk lies in the time every loaded device recorded, for any source:
 
 ```python
 Equidistant(rate=30).where(RecordingTime(), window=(0, 2.0))
 ```
 
 The window must cover every modality's chunk, including its offset.
+
+`RecordingTime` can also combine the ranges of fewer devices. A camera that starts a minute late shortens the time every device recorded by a minute. If the model does not use the camera, keep only the times in which the responses and the screen recorded:
+
+```python
+Equidistant(rate=30).where(RecordingTime(devices=["responses", "screen"]), window=(0, 2.0))
+```
+
+With `mode="union"`, the range runs from the earliest start to the latest end of the listed devices. `ChunkDataset` still requires each chunk to lie in the range of every device it loads.
 
 ## Applying a filter to a source
 
@@ -202,7 +202,7 @@ Without a window, `where` tests only the candidate time, which is usually what e
 The default config, written as a source. The window keeps the rule that the whole chunk must be valid:
 
 ```python
-valid = Interval("screen", {"tier": "train"}) & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill")
+valid = Interval("screen", {"tier": "train"}) & NanFree("responses") & NanFree("eye_tracker") & NanFree("treadmill") & RecordingTime()
 source = Equidistant(rate=30).where(valid, window=(0, chunk_duration))
 dataset = ChunkDataset(root, modality_config=cfg, sample_times=source)
 ```
@@ -227,7 +227,7 @@ source = Events("breathing_events", "inh").where(Interval("trials", "all"))
 Spontaneous activity, at 20 Hz between trials only, with a whole 1 s window clean:
 
 ```python
-source = Equidistant(rate=20).where(~Interval("trials", "all") & NanFree("breathing"), window=(0, 1.0))
+source = Equidistant(rate=20).where(~Interval("trials", "all") & NanFree("breathing") & RecordingTime(), window=(0, 1.0))
 ```
 
 Two kinds of screen trials:
