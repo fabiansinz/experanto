@@ -773,12 +773,16 @@ class ChunkDataset(Dataset):
         sample_mask = np.zeros_like(self._screen_sample_times, dtype=bool)
         valid_indices = np.where(all_conditions)[0]
 
+        # None when no filter is configured. An empty list means that the
+        # configured filters keep no time, so no sample is valid (#165).
+        filters_configured = any(
+            self.modality_config[name].get("filters") for name in self.modality_config
+        )
         filter_valid_intervals = (
             self.get_valid_intervals_from_filters(visualize=False)
-            if filter_for_valid_intervals
+            if filter_for_valid_intervals and filters_configured
             else None
         )
-        # filter_valid_intervals = None
 
         if len(valid_indices) > 0:
             starts = self._start_times[valid_indices]
@@ -790,8 +794,8 @@ class ChunkDataset(Dataset):
                 for start, end in zip(starts, ends, strict=True)
             ]
 
-            # If we have filter_valid_intervals, find intersection with trial intervals
-            if filter_valid_intervals:
+            # With filters, keep only the parts of the trials they allow.
+            if filter_valid_intervals is not None:
                 # Find intersection between trial intervals and filter valid intervals
                 valid_intervals = find_intersection_between_two_interval_arrays(
                     trial_intervals, filter_valid_intervals
