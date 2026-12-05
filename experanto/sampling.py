@@ -698,7 +698,9 @@ class Events(SampleTimeSource):
                 f"'{self.device}' ({type(device).__name__}) is not an events device."
             )
         try:
-            (times,) = device.events_between(-np.inf, np.inf, [self.channel])
+            # With one channel, the first element is its times in both forms:
+            # a list of arrays, or (times, offsets) with events_format="flat".
+            times = device.events_between(-np.inf, np.inf, [self.channel])[0]
         except (KeyError, IndexError, ValueError) as e:
             if self.missing == "empty":
                 warnings.warn(

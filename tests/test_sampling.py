@@ -224,6 +224,14 @@ def test_interval_takes_one_query():
         Interval("screen", {"tier": "train"}, "extra")
 
 
+def test_events_source_reads_flat_event_devices(experiment):
+    experiment.devices["breathing_events"].events_format = "flat"
+    np.testing.assert_array_equal(
+        Events("breathing_events", "first_prex")(experiment),
+        EVENT_CHANNELS["first_prex"],
+    )
+
+
 def test_events_source(experiment):
     np.testing.assert_array_equal(
         Events("breathing_events", "first_prex")(experiment),
